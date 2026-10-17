@@ -22,7 +22,7 @@ type Summaries = Partial<Record<RangeDays, StatsSummary | null>>;
 const rangeLabelKey: Record<RangeDays, string> = {
   1: "settings.stats.periods.today",
   7: "settings.stats.periods.week",
-  30: "settings.stats.month",
+  30: "settings.stats.periods.month",
 };
 
 const numberFormatter = (locale: string) =>
