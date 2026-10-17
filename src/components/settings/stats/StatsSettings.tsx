@@ -164,6 +164,29 @@ export const StatsSettings: React.FC = () => {
             />
           </div>
 
+          <div className="px-4 flex flex-wrap gap-x-4 gap-y-1 text-xs text-mid-gray">
+            <span>
+              {t("settings.stats.kinds.dictation", {
+                count: Math.max(
+                  0,
+                  summary.dictations -
+                    summary.voice_edits -
+                    summary.voice_commands,
+                ),
+              })}
+            </span>
+            <span>
+              {t("settings.stats.kinds.voiceEdit", {
+                count: summary.voice_edits,
+              })}
+            </span>
+            <span>
+              {t("settings.stats.kinds.voiceCommand", {
+                count: summary.voice_commands,
+              })}
+            </span>
+          </div>
+
           <SettingsGroup title={t("settings.stats.stageTimings.title")}>
             <div className="px-4 py-3">
               {summary.dictations === 0 ? (

@@ -786,7 +786,12 @@
       "export": "导出 CSV",
       "exportSuccess": "已导出 {{count}} 条记录。",
       "exportError": "导出失败。",
-      "exportCancelled": "已取消导出。"
+      "exportCancelled": "已取消导出。",
+      "kinds": {
+        "dictation": "听写 {{count}} 次",
+        "voiceEdit": "圈选改写 {{count}} 次",
+        "voiceCommand": "语音命令 {{count}} 次"
+      }
     }
   },
   "footer": {

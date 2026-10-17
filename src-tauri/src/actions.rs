@@ -97,10 +97,18 @@ impl PipelineTimings {
     /// (macOS) and the insert hits SQLite, and neither belongs on the paste
     /// path. Failures are logged and forgotten - statistics must never
     /// disturb the pipeline.
-    fn record(&self, app: &AppHandle, char_count: u64, post_processed: bool, output: Duration) {
+    fn record(
+        &self,
+        app: &AppHandle,
+        kind: crate::stats::DictationKind,
+        char_count: u64,
+        post_processed: bool,
+        output: Duration,
+    ) {
         let metric = crate::stats::DictationMetric {
             timestamp: chrono::Utc::now().timestamp(),
             app_name: None,
+            kind,
             char_count,
             transcribe_ms: self.transcribe.as_millis() as u64,
             post_process_ms: self.post_process.as_millis() as u64,
@@ -1583,6 +1591,7 @@ fn stop_and_process_transcription(app: &AppHandle, binding_id: &str, post_proces
                                 timings.log(streamed.typing);
                                 timings.record(
                                     &ah,
+                                    crate::stats::DictationKind::Dictation,
                                     processed.final_text.chars().count() as u64,
                                     post_processed,
                                     streamed.typing,
@@ -1627,6 +1636,7 @@ fn stop_and_process_transcription(app: &AppHandle, binding_id: &str, post_proces
                                     timings.log(output_elapsed);
                                     timings.record(
                                         &ah_clone,
+                                        crate::stats::DictationKind::Dictation,
                                         pasted_chars,
                                         post_processed,
                                         output_elapsed,
@@ -1731,6 +1741,7 @@ impl ShortcutAction for VoiceEditAction {
         let cancel_generation = rm.cancel_generation();
 
         tauri::async_runtime::spawn(async move {
+            let pipeline_started = Instant::now();
             let _guard = FinishGuard(ah.clone(), Arc::clone(&tm));
             debug!("Starting async voice-edit task for binding: {}", binding_id);
 
@@ -1758,7 +1769,9 @@ impl ShortcutAction for VoiceEditAction {
                 return;
             }
 
+            let transcribe_started = Instant::now();
             let transcription_result = tm.transcribe_recording(samples);
+            let transcribe_elapsed = transcribe_started.elapsed();
 
             if rm.was_cancelled_since(cancel_generation) {
                 debug!("Voice edit cancelled before instruction handling");
@@ -1781,6 +1794,7 @@ impl ShortcutAction for VoiceEditAction {
                     }
 
                     show_processing_overlay(&ah);
+                    let post_process_started = Instant::now();
                     let Some(outcome) = complete_unless_cancelled(
                         crate::voice_edit::apply_voice_edit(&ah, &instruction),
                         || rm.was_cancelled_since(cancel_generation),
@@ -1792,6 +1806,7 @@ impl ShortcutAction for VoiceEditAction {
                         set_tray_state(&ah, TrayIconState::Idle);
                         return;
                     };
+                    let post_process_elapsed = post_process_started.elapsed();
 
                     let edited = match outcome {
                         crate::voice_edit::VoiceEditOutcome::Edited(text)
@@ -1822,6 +1837,14 @@ impl ShortcutAction for VoiceEditAction {
                     };
 
                     // Replace the selection by pasting over it.
+                    let timings = PipelineTimings {
+                        started: pipeline_started,
+                        transcribe: transcribe_elapsed,
+                        post_process: post_process_elapsed,
+                        first_token: None,
+                        streamed: false,
+                    };
+                    let edited_chars = edited.chars().count() as u64;
                     let ah_for_paste = ah.clone();
                     let rm_for_paste = Arc::clone(&rm);
                     ah.run_on_main_thread(move || {
@@ -1843,6 +1866,16 @@ impl ShortcutAction for VoiceEditAction {
                                 let _ = ah_for_paste.emit("paste-error", ());
                             }
                         }
+                        let output_elapsed = paste_started.elapsed();
+                        // Voice edits are LLM rewrites by definition; count
+                        // them as post-processed runs.
+                        timings.record(
+                            &ah_for_paste,
+                            crate::stats::DictationKind::VoiceEdit,
+                            edited_chars,
+                            true,
+                            output_elapsed,
+                        );
                         utils::hide_recording_overlay(&ah_for_paste);
                         set_tray_state(&ah_for_paste, TrayIconState::Idle);
                     })
@@ -1923,6 +1956,7 @@ fn stop_and_process_voice_command(app: &AppHandle, binding_id: &str) {
     let cancel_generation = rm.cancel_generation();
 
     tauri::async_runtime::spawn(async move {
+        let pipeline_started = Instant::now();
         let _guard = FinishGuard(ah.clone(), Arc::clone(&tm));
         debug!(
             "Starting async voice-command task for binding: {}",
@@ -1953,7 +1987,9 @@ fn stop_and_process_voice_command(app: &AppHandle, binding_id: &str) {
             return;
         }
 
+        let transcribe_started = Instant::now();
         let transcription_result = tm.transcribe_recording(samples);
+        let transcribe_elapsed = transcribe_started.elapsed();
 
         if rm.was_cancelled_since(cancel_generation) {
             debug!("Voice command cancelled before command handling");
@@ -1976,7 +2012,26 @@ fn stop_and_process_voice_command(app: &AppHandle, binding_id: &str) {
                 }
 
                 show_processing_overlay(&ah);
+                let post_process_started = Instant::now();
                 crate::voice_command::run_voice_command_pipeline(&ah, &transcription).await;
+
+                // Record the run for the Stats page. The pipeline resolved
+                // (matched, generated, executed or declined) inside the
+                // awaited call; there is no separate output stage here.
+                PipelineTimings {
+                    started: pipeline_started,
+                    transcribe: transcribe_elapsed,
+                    post_process: post_process_started.elapsed(),
+                    first_token: None,
+                    streamed: false,
+                }
+                .record(
+                    &ah,
+                    crate::stats::DictationKind::VoiceCommand,
+                    transcription.chars().count() as u64,
+                    false,
+                    Duration::ZERO,
+                );
 
                 utils::hide_recording_overlay(&ah);
                 set_tray_state(&ah, TrayIconState::Idle);

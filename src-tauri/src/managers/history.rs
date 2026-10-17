@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use tauri::AppHandle;
 use tauri_specta::Event;
 
-use crate::stats::{DictationMetric, LearnedWordEvent};
+use crate::stats::{DictationKind, DictationMetric, LearnedWordEvent};
 
 /// Database migrations for transcription history.
 /// Each migration is applied in order. The library tracks which migrations
@@ -57,6 +57,10 @@ static MIGRATIONS: &[M] = &[
         );"),
     M::up("CREATE INDEX IF NOT EXISTS idx_dictation_metrics_timestamp ON dictation_metrics(timestamp);"),
     M::up("CREATE INDEX IF NOT EXISTS idx_learned_words_timestamp ON learned_words(timestamp);"),
+    // Categorizes metrics: plain dictation, voice edit (rewrite of the
+    // selected text), voice command (speech run as a shell command). Rows
+    // from before the column existed are plain dictations.
+    M::up("ALTER TABLE dictation_metrics ADD COLUMN kind TEXT NOT NULL DEFAULT 'dictation';"),
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -240,6 +244,7 @@ impl HistoryManager {
         Ok(DictationMetric {
             timestamp: row.get("timestamp")?,
             app_name: row.get("app_name")?,
+            kind: DictationKind::parse(&row.get::<_, String>("kind")?),
             char_count: row.get::<_, i64>("char_count")?.max(0) as u64,
             transcribe_ms: row.get::<_, i64>("transcribe_ms")?.max(0) as u64,
             post_process_ms: row.get::<_, i64>("post_process_ms")?.max(0) as u64,
@@ -631,12 +636,13 @@ impl HistoryManager {
         let conn = self.get_connection()?;
         conn.execute(
             "INSERT INTO dictation_metrics (
-                timestamp, app_name, char_count, transcribe_ms, post_process_ms,
+                timestamp, app_name, kind, char_count, transcribe_ms, post_process_ms,
                 first_token_ms, output_ms, total_ms, streamed, post_processed
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 metric.timestamp,
                 metric.app_name,
+                metric.kind.as_str(),
                 metric.char_count,
                 metric.transcribe_ms,
                 metric.post_process_ms,
@@ -686,7 +692,7 @@ impl HistoryManager {
     pub fn get_metrics_since(&self, since_ts: i64) -> Result<Vec<DictationMetric>> {
         let conn = self.get_connection()?;
         let mut stmt = conn.prepare(
-            "SELECT timestamp, app_name, char_count, transcribe_ms, post_process_ms,
+            "SELECT timestamp, app_name, kind, char_count, transcribe_ms, post_process_ms,
                     first_token_ms, output_ms, total_ms, streamed, post_processed
              FROM dictation_metrics
              WHERE timestamp >= ?1",
@@ -890,26 +896,41 @@ mod tests {
             [],
         )
         .expect("insert streamed metric");
+        conn.execute(
+            "INSERT INTO dictation_metrics (
+                timestamp, app_name, kind, char_count, transcribe_ms, post_process_ms,
+                first_token_ms, output_ms, total_ms, streamed, post_processed
+            ) VALUES (1002, 'Terminal', 'voice_command', 7, 90, 120, NULL, 30, 260, 0, 0)",
+            [],
+        )
+        .expect("insert voice-command metric");
 
         let mut stmt = conn
             .prepare(
-                "SELECT timestamp, app_name, char_count, transcribe_ms, post_process_ms,
+                "SELECT timestamp, app_name, kind, char_count, transcribe_ms, post_process_ms,
                         first_token_ms, output_ms, total_ms, streamed, post_processed
                  FROM dictation_metrics WHERE timestamp >= ?1",
             )
             .expect("prepare metric select");
         let metrics = stmt
-            .query_map([950], HistoryManager::map_dictation_metric)
+            .query_map([895], HistoryManager::map_dictation_metric)
             .expect("query metrics")
             .collect::<std::result::Result<Vec<_>, _>>()
             .expect("collect metrics");
 
-        assert_eq!(metrics.len(), 1);
-        assert_eq!(metrics[0].app_name.as_deref(), Some("Notes"));
-        assert_eq!(metrics[0].char_count, 12);
-        assert_eq!(metrics[0].first_token_ms, None);
-        assert!(metrics[0].post_processed);
-        assert!(!metrics[0].streamed);
+        assert_eq!(metrics.len(), 3);
+        // The timestamp index makes the scan return rows oldest-first.
+        assert_eq!(metrics[0].app_name, None);
+        assert!(metrics[0].streamed);
+        assert_eq!(metrics[1].app_name.as_deref(), Some("Notes"));
+        assert_eq!(metrics[1].char_count, 12);
+        assert_eq!(metrics[1].first_token_ms, None);
+        assert!(metrics[1].post_processed);
+        assert!(!metrics[1].streamed);
+        // Rows written before the kind column existed default to dictations.
+        assert_eq!(metrics[1].kind, crate::stats::DictationKind::Dictation);
+        // Explicit kinds round-trip through the string column.
+        assert_eq!(metrics[2].kind, crate::stats::DictationKind::VoiceCommand);
 
         // Learned-words table: rows persist and undo marks them.
         conn.execute(

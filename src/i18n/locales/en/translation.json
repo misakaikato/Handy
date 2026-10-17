@@ -787,7 +787,12 @@
       "export": "Export CSV",
       "exportSuccess": "Exported {{count}} entries.",
       "exportError": "Export failed.",
-      "exportCancelled": "Export cancelled."
+      "exportCancelled": "Export cancelled.",
+      "kinds": {
+        "dictation": "{{count}} dictations",
+        "voiceEdit": "{{count}} voice edits",
+        "voiceCommand": "{{count}} voice commands"
+      }
     }
   },
   "footer": {

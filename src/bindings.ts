@@ -1535,7 +1535,19 @@ count: number; avg_ms: number; p50_ms: number; p90_ms: number }
 /**
  * Everything the Stats page shows for one range.
  */
-export type StatsSummary = { range_days: number; dictations: number; characters: number; streamed: number; post_processed: number; transcribe: StageStats; post_process: StageStats; first_token: StageStats; output: StageStats; total: StageStats; 
+export type StatsSummary = { range_days: number; 
+/**
+ * Total runs of every kind.
+ */
+dictations: number; characters: number; streamed: number; post_processed: number; 
+/**
+ * Runs that rewrote the selected text from a spoken instruction.
+ */
+voice_edits: number; 
+/**
+ * Runs that were interpreted as (and possibly executed as) a command.
+ */
+voice_commands: number; transcribe: StageStats; post_process: StageStats; first_token: StageStats; output: StageStats; total: StageStats; 
 /**
  * One bucket per day of the range, oldest first (empty days included).
  */

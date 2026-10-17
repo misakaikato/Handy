@@ -12,6 +12,40 @@ use chrono::{DateTime, Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+/// What the user invoked with this recording. Plain dictations, voice
+/// edits (rewrite the selected text per a spoken instruction) and voice
+/// commands (speech turned into a shell command) are counted separately on
+/// the Stats page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum DictationKind {
+    #[default]
+    Dictation,
+    VoiceEdit,
+    VoiceCommand,
+}
+
+impl DictationKind {
+    /// Stable string form used in the database and the CSV export.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DictationKind::Dictation => "dictation",
+            DictationKind::VoiceEdit => "voice_edit",
+            DictationKind::VoiceCommand => "voice_command",
+        }
+    }
+
+    /// Parses the database/CSV form; unknown values (future formats) fall
+    /// back to a plain dictation rather than failing the whole row.
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "voice_edit" => DictationKind::VoiceEdit,
+            "voice_command" => DictationKind::VoiceCommand,
+            _ => DictationKind::Dictation,
+        }
+    }
+}
+
 /// One completed dictation, as persisted in `dictation_metrics`.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct DictationMetric {
@@ -19,6 +53,8 @@ pub struct DictationMetric {
     pub timestamp: i64,
     /// Frontmost application at output time, when it could be read.
     pub app_name: Option<String>,
+    /// What the user invoked (plain dictation, voice edit, voice command).
+    pub kind: DictationKind,
     /// Characters of the final output text.
     pub char_count: u64,
     /// Model run duration (including any model-load wait).
@@ -61,10 +97,15 @@ pub struct DailyStat {
 #[derive(Clone, Debug, Serialize, Type)]
 pub struct StatsSummary {
     pub range_days: u32,
+    /// Total runs of every kind.
     pub dictations: u64,
     pub characters: u64,
     pub streamed: u64,
     pub post_processed: u64,
+    /// Runs that rewrote the selected text from a spoken instruction.
+    pub voice_edits: u64,
+    /// Runs that were interpreted as (and possibly executed as) a command.
+    pub voice_commands: u64,
     pub transcribe: StageStats,
     pub post_process: StageStats,
     pub first_token: StageStats,
@@ -190,6 +231,14 @@ pub fn summarize(metrics: &[DictationMetric], range_days: u32, today: NaiveDate)
         characters: in_range.iter().map(|m| m.char_count).sum(),
         streamed: in_range.iter().filter(|m| m.streamed).count() as u64,
         post_processed: in_range.iter().filter(|m| m.post_processed).count() as u64,
+        voice_edits: in_range
+            .iter()
+            .filter(|m| m.kind == DictationKind::VoiceEdit)
+            .count() as u64,
+        voice_commands: in_range
+            .iter()
+            .filter(|m| m.kind == DictationKind::VoiceCommand)
+            .count() as u64,
         transcribe: stage_stats(pick_values(&in_range, |m| m.transcribe_ms)),
         post_process: stage_stats(pick_values(&in_range, |m| m.post_process_ms)),
         // First-token latency only exists for streamed rewrites; skipped
@@ -206,16 +255,18 @@ pub fn summarize(metrics: &[DictationMetric], range_days: u32, today: NaiveDate)
 /// escaped with the usual RFC 4180 rules.
 pub fn metrics_to_csv(metrics: &mut [DictationMetric]) -> String {
     metrics.sort_by_key(|m| m.timestamp);
-    let mut out = String::from("timestamp,app,characters,transcribe_ms,post_process_ms,first_token_ms,output_ms,total_ms,streamed,post_processed\n");
+    let mut out =
+        String::from("timestamp,app,kind,characters,transcribe_ms,post_process_ms,first_token_ms,output_ms,total_ms,streamed,post_processed\n");
     for m in metrics.iter() {
         let ts = DateTime::from_timestamp(m.timestamp, 0)
             .map(|utc| utc.with_timezone(&Local).to_rfc3339())
             .unwrap_or_default();
         let app = csv_field(m.app_name.as_deref().unwrap_or(""));
         out.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{}\n",
             csv_field(&ts),
             app,
+            m.kind.as_str(),
             m.char_count,
             m.transcribe_ms,
             m.post_process_ms,
@@ -247,6 +298,7 @@ mod tests {
         DictationMetric {
             timestamp: ts,
             app_name: Some("TestApp".to_string()),
+            kind: DictationKind::Dictation,
             char_count: chars,
             transcribe_ms: total / 2,
             post_process_ms: 10,
@@ -343,6 +395,41 @@ mod tests {
     }
 
     #[test]
+    fn summarize_counts_kinds_separately() {
+        let today = date("2026-07-10");
+        let mut edit = metric(local_midnight_unix(today) + 60, 5, 100);
+        edit.kind = DictationKind::VoiceEdit;
+        edit.post_processed = true;
+        let mut command = metric(local_midnight_unix(today) + 120, 3, 80);
+        command.kind = DictationKind::VoiceCommand;
+
+        let s = summarize(
+            &[metric(local_midnight_unix(today), 9, 90), edit, command],
+            1,
+            today,
+        );
+
+        // `dictations` stays the total across kinds.
+        assert_eq!(s.dictations, 3);
+        assert_eq!(s.voice_edits, 1);
+        assert_eq!(s.voice_commands, 1);
+    }
+
+    #[test]
+    fn kind_roundtrips_through_strings() {
+        for kind in [
+            DictationKind::Dictation,
+            DictationKind::VoiceEdit,
+            DictationKind::VoiceCommand,
+        ] {
+            assert_eq!(DictationKind::parse(kind.as_str()), kind);
+        }
+        // Unknown values degrade to a plain dictation instead of failing.
+        assert_eq!(DictationKind::parse("telepathy"), DictationKind::Dictation);
+        assert_eq!(DictationKind::parse(""), DictationKind::Dictation);
+    }
+
+    #[test]
     fn summarize_with_no_metrics_returns_zeroed_summary() {
         let s = summarize(&[], 30, date("2026-07-10"));
         assert_eq!(s.dictations, 0);
@@ -366,12 +453,12 @@ mod tests {
         let lines: Vec<&str> = csv.lines().collect();
         assert_eq!(
             lines[0],
-            "timestamp,app,characters,transcribe_ms,post_process_ms,first_token_ms,output_ms,total_ms,streamed,post_processed"
+            "timestamp,app,kind,characters,transcribe_ms,post_process_ms,first_token_ms,output_ms,total_ms,streamed,post_processed"
         );
         assert_eq!(lines.len(), 3);
         assert!(lines[1].contains("\"Editor, \"\"Pro\"\"\""));
-        assert!(lines[1].ends_with(",45,50,120,true,false"));
-        assert!(lines[2].ends_with(",50,80,false,false"));
+        assert!(lines[1].ends_with("dictation,3,60,10,45,50,120,true,false"));
+        assert!(lines[2].ends_with("dictation,4,40,10,,50,80,false,false"));
     }
 
     #[test]
