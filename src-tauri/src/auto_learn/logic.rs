@@ -214,10 +214,14 @@ fn diff_hunks(old: &[String], new: &[String]) -> Vec<Hunk> {
                  i: usize,
                  j: usize,
                  hunks: &mut Vec<Hunk>| {
-        if let (Some(old_start), Some(new_start)) = (*cur_old, *cur_new) {
+        // A pending stretch on only one side is a pure insertion or
+        // deletion up to this point; the other side contributes an empty
+        // range (callers ignore such hunks). Without this, a replacement
+        // touching the final atoms would be dropped entirely.
+        if cur_old.is_some() || cur_new.is_some() {
             hunks.push(Hunk {
-                old: old_start..i,
-                new: new_start..j,
+                old: cur_old.unwrap_or(i)..i,
+                new: cur_new.unwrap_or(j)..j,
             });
         }
         *cur_old = None;
@@ -237,6 +241,16 @@ fn diff_hunks(old: &[String], new: &[String]) -> Vec<Hunk> {
             j += 1;
         }
     }
+    // Whatever remains after one side is exhausted extends the pending
+    // hunk; walk the rest so replacements at the very end are reported.
+    while i < n {
+        cur_old.get_or_insert(i);
+        i += 1;
+    }
+    while j < m {
+        cur_new.get_or_insert(j);
+        j += 1;
+    }
     flush(&mut cur_old, &mut cur_new, n, m, &mut hunks);
 
     hunks
@@ -245,9 +259,17 @@ fn diff_hunks(old: &[String], new: &[String]) -> Vec<Hunk> {
 /// Absorbs equal Han neighbors into a hunk whose sides are pure Han.
 /// Character-level diffs surface a homophone fix as a single changed
 /// character (威 -> 微); the actual corrected term is that character plus
-/// some unchanged Han context. Every window around the changed characters
-/// whose toneless pinyin matches is a candidate; the shortest window wins
-/// (ties prefer extending right), yielding 微信 from 威 -> 微 inside 威信.
+/// some unchanged Han context. Candidate terms are windows around the
+/// changed characters whose toneless pinyin matches. Two regimes:
+///
+/// * The window sitting exactly on the corrected span is what the user
+///   retyped, so it is accepted as-is; one syllable may miss even the
+///   canonical confusions (z/zh, n/l, nasal finals) and still be the term
+///   that was spoken.
+/// * Windows extended into the unchanged context exist to recover the term
+///   boundary around a sub-term hunk; those must match exactly, otherwise
+///   unchanged neighbors get dragged into the learned word (correcting BC
+///   inside ABCD must learn B'C', never B'C'D).
 fn learn_han_term(old: &[String], new: &[String], hunk: &Hunk) -> Option<String> {
     if !pasted_atoms_all_han(old, &hunk.old) || !pasted_atoms_all_han(new, &hunk.new) {
         return None;
@@ -285,7 +307,16 @@ fn learn_han_term(old: &[String], new: &[String], hunk: &Hunk) -> Option<String>
             if !(2..=8).contains(&old_len) || !(2..=8).contains(&new_len) {
                 continue;
             }
-            if !han_pinyin_matches(&old_window, &new_window) {
+            let Some(mismatches) = han_pinyin_mismatches(&old_window, &new_window) else {
+                continue;
+            };
+            let on_corrected_span = left == 0 && right == 0;
+            let accepted = if on_corrected_span {
+                mismatches == 0 || (old_len == new_len && mismatches <= 1)
+            } else {
+                mismatches == 0
+            };
+            if !accepted {
                 continue;
             }
             let total = old_len + new_len;
@@ -305,21 +336,23 @@ fn pasted_atoms_all_han(atoms: &[String], range: &std::ops::Range<usize>) -> boo
     !range.is_empty() && atoms[range.clone()].iter().all(|atom| is_han_str(atom))
 }
 
-/// Toneless-pinyin similarity for equal-length Han spans: identical
-/// canonical syllables, or at most one mismatched syllable in spans of three
-/// or more characters.
-fn han_pinyin_matches(old: &str, new: &str) -> bool {
+/// Number of position-wise syllable mismatches between two Han spans
+/// under canonical (confusion-merged) toneless pinyin. `None` when any
+/// character has no pinyin data. Positions beyond the shorter span are
+/// ignored, matching the historical behavior.
+fn han_pinyin_mismatches(old: &str, new: &str) -> Option<usize> {
     let syllables =
         |word: &str| -> Option<Vec<String>> { word.chars().map(canonical_syllable_of).collect() };
     let (Some(old_syllables), Some(new_syllables)) = (syllables(old), syllables(new)) else {
-        return false;
+        return None;
     };
-    let mismatches = old_syllables
-        .iter()
-        .zip(&new_syllables)
-        .filter(|(a, b)| a != b)
-        .count();
-    mismatches == 0 || (new.chars().count() >= 3 && mismatches <= 1)
+    Some(
+        old_syllables
+            .iter()
+            .zip(&new_syllables)
+            .filter(|(a, b)| a != b)
+            .count(),
+    )
 }
 
 /// Extracts words worth learning from one correction round.
@@ -572,6 +605,50 @@ mod tests {
     fn rejects_han_correction_with_wrong_syllable_in_short_word() {
         // 微小 (wei xiao) vs 微信 (wei xin): one of two syllables wrong.
         assert!(learn("这个想法很微小", "这个想法很微信").is_empty());
+    }
+
+    #[test]
+    fn learns_whole_span_correction_with_one_far_syllable() {
+        // 威笑 (wei xiao) -> 微信 (wei xin): the whole two-character span was
+        // retyped, so one syllable beyond the canonical confusions is still
+        // the spoken term. Must learn exactly 微信 — not 微信支 with the
+        // unchanged neighbor dragged in (the reported ABCD/BC bug).
+        assert_eq!(
+            learn("用威笑支付实款", "用微信支付实款"),
+            vec!["微信".to_string()]
+        );
+    }
+
+    #[test]
+    fn learns_correction_touching_the_final_characters() {
+        // Replacements at the very end of the paste used to vanish from the
+        // diff (the walk stopped without walking the remaining side).
+        assert_eq!(learn("打开威性", "打开微信"), vec!["微信".to_string()]);
+        assert_eq!(learn("打开威笑", "打开微信"), vec!["微信".to_string()]);
+    }
+
+    #[test]
+    fn diff_reports_replacement_at_the_end() {
+        let old: Vec<String> = "打开威性".chars().map(|c| c.to_string()).collect();
+        let new: Vec<String> = "打开微信".chars().map(|c| c.to_string()).collect();
+        let hunks = diff_hunks(&old, &new);
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(hunks[0].old, 2..4);
+        assert_eq!(hunks[0].new, 2..4);
+    }
+
+    #[test]
+    fn diff_reports_pure_tail_insertion_and_deletion() {
+        let w = |s: &str| s.chars().map(|c| c.to_string()).collect::<Vec<_>>();
+        let ins = diff_hunks(&w("你好"), &w("你们好"));
+        assert_eq!(ins.len(), 1);
+        assert_eq!(ins[0].old, 1..1);
+        assert_eq!(ins[0].new, 1..2);
+
+        let del = diff_hunks(&w("你们好"), &w("你好"));
+        assert_eq!(del.len(), 1);
+        assert_eq!(del[0].old, 1..2);
+        assert_eq!(del[0].new, 1..1);
     }
 
     #[test]
