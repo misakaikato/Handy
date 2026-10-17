@@ -1071,6 +1071,22 @@ async getHistoryEntries(cursor: number | null, limit: number | null) : Promise<R
     else return { status: "error", error: e  as any };
 }
 },
+async getVoiceCommandHistory(limit: number | null) : Promise<Result<VoiceCommandHistoryRow[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_voice_command_history", { limit }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async clearVoiceCommandHistory() : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clear_voice_command_history") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async toggleHistoryEntrySaved(id: number) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("toggle_history_entry_saved", { id }) };
@@ -1136,6 +1152,18 @@ async getDictationStats(rangeDays: number) : Promise<Result<StatsSummary, string
 async getRecentLearnedWords(limit: number | null) : Promise<Result<LearnedWordEvent[], string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_recent_learned_words", { limit }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Every word ever auto-learned and not undone — the "learned" source
+ * marker for the custom-word table.
+ */
+async getLearnedWordSet() : Promise<Result<string[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_learned_word_set") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1611,6 +1639,26 @@ command: string;
  * set this — only user-authored entries carry it.
  */
 skip_confirmation?: boolean }
+/**
+ * One voice-command run, for the execution history in settings.
+ */
+export type VoiceCommandHistoryRow = { id: number; 
+/**
+ * Unix timestamp (seconds) of the run.
+ */
+timestamp: number; 
+/**
+ * What was dictated (redacted in logs, stored verbatim here).
+ */
+transcript: string; 
+/**
+ * The command that ran (or was about to), when one existed.
+ */
+command: string | null; 
+/**
+ * success | failed | cancelled | no_match | no_command | llm_error | spawn_error
+ */
+status: string; exit_code: number | null }
 export type WindowsMicrophonePermissionStatus = { supported: boolean; overall_access: PermissionAccess; device_access: PermissionAccess; app_access: PermissionAccess; desktop_app_access: PermissionAccess }
 /**
  * A parsed import file, ready for preview: normalized, deduplicated words

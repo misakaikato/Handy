@@ -1,10 +1,34 @@
 use crate::actions::process_transcription_output;
 use crate::managers::{
-    history::{HistoryManager, PaginatedHistory},
+    history::{HistoryManager, PaginatedHistory, VoiceCommandHistoryRow},
     transcription::TranscriptionManager,
 };
 use std::sync::Arc;
 use tauri::{AppHandle, State};
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_voice_command_history(
+    _app: AppHandle,
+    history_manager: State<'_, Arc<HistoryManager>>,
+    limit: Option<usize>,
+) -> Result<Vec<VoiceCommandHistoryRow>, String> {
+    let limit = limit.unwrap_or(20).clamp(1, 100);
+    history_manager
+        .get_voice_command_history(limit)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn clear_voice_command_history(
+    _app: AppHandle,
+    history_manager: State<'_, Arc<HistoryManager>>,
+) -> Result<(), String> {
+    history_manager
+        .clear_voice_command_history()
+        .map_err(|e| e.to_string())
+}
 
 #[tauri::command]
 #[specta::specta]

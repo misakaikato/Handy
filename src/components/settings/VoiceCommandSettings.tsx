@@ -1,13 +1,155 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
 import { Plus, Trash2 } from "lucide-react";
-import type { VoiceCommandEntry } from "@/bindings";
+import type { VoiceCommandEntry, VoiceCommandHistoryRow } from "@/bindings";
+import { commands } from "@/bindings";
 import { useSettings } from "../../hooks/useSettings";
 import { ToggleSwitch } from "../ui/ToggleSwitch";
 import { SettingContainer } from "../ui/SettingContainer";
 import { Input } from "../ui/Input";
 import { Button } from "../ui/Button";
 import { ShortcutInput } from "./ShortcutInput";
+
+const HISTORY_LIMIT = 20;
+
+const STATUS_LABEL_KEY: Record<string, string> = {
+  success: "settings.advanced.voiceCommand.history.status.success",
+  failed: "settings.advanced.voiceCommand.history.status.failed",
+  cancelled: "settings.advanced.voiceCommand.history.status.cancelled",
+  no_match: "settings.advanced.voiceCommand.history.status.noMatch",
+  no_command: "settings.advanced.voiceCommand.history.status.noCommand",
+  llm_error: "settings.advanced.voiceCommand.history.status.llmError",
+  spawn_error: "settings.advanced.voiceCommand.history.status.spawnError",
+};
+
+const STATUS_COLOR: Record<string, string> = {
+  success: "text-green-500",
+  failed: "text-red-400",
+  cancelled: "text-mid-gray",
+  no_match: "text-mid-gray",
+  no_command: "text-mid-gray",
+  llm_error: "text-warning",
+  spawn_error: "text-red-400",
+};
+
+/** Recent voice-command executions: transcript, resolved command, outcome. */
+const VoiceCommandHistory: React.FC = () => {
+  const { t, i18n } = useTranslation();
+  const [rows, setRows] = useState<VoiceCommandHistoryRow[] | null>(null);
+  const [clearing, setClearing] = useState(false);
+
+  const load = useCallback(async () => {
+    const result = await commands.getVoiceCommandHistory(HISTORY_LIMIT);
+    if (result.status === "ok") {
+      setRows(result.data);
+    } else {
+      console.error("Failed to load voice-command history:", result.error);
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+    // A new result notice means a fresh history row was just written.
+    const unlisten = listen("voice-command-result", () => {
+      load();
+    });
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, [load]);
+
+  const handleClear = async () => {
+    setClearing(true);
+    try {
+      const result = await commands.clearVoiceCommandHistory();
+      if (result.status === "ok") {
+        setRows([]);
+      }
+    } finally {
+      setClearing(false);
+    }
+  };
+
+  const relativeTime = new Intl.RelativeTimeFormat(i18n.language, {
+    numeric: "auto",
+  });
+
+  return (
+    <SettingContainer
+      title={t("settings.advanced.voiceCommand.history.title")}
+      description={t("settings.advanced.voiceCommand.history.description")}
+      descriptionMode="tooltip"
+      layout="stacked"
+      grouped={true}
+    >
+      <div className="space-y-1.5">
+        {!rows || rows.length === 0 ? (
+          <p className="text-sm text-mid-gray">
+            {t("settings.advanced.voiceCommand.history.empty")}
+          </p>
+        ) : (
+          <>
+            {rows.map((row) => (
+              <div
+                key={row.id}
+                className="flex items-baseline gap-2 rounded-md border border-mid-gray/20 px-2.5 py-1.5"
+              >
+                <span
+                  className={`shrink-0 text-xs ${STATUS_COLOR[row.status] ?? "text-mid-gray"}`}
+                >
+                  {t(STATUS_LABEL_KEY[row.status] ?? "", {
+                    defaultValue: row.status,
+                  })}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span
+                    className="block truncate text-sm"
+                    title={row.transcript}
+                  >
+                    {row.transcript}
+                  </span>
+                  {row.command && (
+                    <span
+                      className="block truncate font-mono text-xs text-mid-gray"
+                      title={row.command}
+                    >
+                      {row.command}
+                      {row.exit_code !== null && row.exit_code !== 0
+                        ? ` (exit ${row.exit_code})`
+                        : ""}
+                    </span>
+                  )}
+                </span>
+                <span
+                  className="shrink-0 text-xs text-mid-gray"
+                  title={new Date(row.timestamp * 1000).toLocaleString(
+                    i18n.language,
+                  )}
+                >
+                  {relativeTime.format(
+                    Math.round((row.timestamp * 1000 - Date.now()) / 60000),
+                    "minute",
+                  )}
+                </span>
+              </div>
+            ))}
+            <div className="pt-1">
+              <Button
+                onClick={handleClear}
+                variant="secondary"
+                size="sm"
+                disabled={clearing}
+              >
+                {t("settings.advanced.voiceCommand.history.clear")}
+              </Button>
+            </div>
+          </>
+        )}
+      </div>
+    </SettingContainer>
+  );
+};
 
 /** Props of one editable row (an entry plus its UI-only dirty bookkeeping). */
 interface DraftEntry {
@@ -234,8 +376,13 @@ export const VoiceCommandSettings: React.FC = () => {
                   {t("settings.advanced.voiceCommand.entries.save")}
                 </Button>
               </div>
+              <p className="text-xs text-mid-gray">
+                {t("settings.advanced.voiceCommand.entries.paramsHint")}
+              </p>
             </div>
           </SettingContainer>
+
+          <VoiceCommandHistory />
         </>
       )}
     </>

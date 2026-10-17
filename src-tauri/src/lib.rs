@@ -791,6 +791,7 @@ fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::history::update_recording_retention_period,
             commands::stats::get_dictation_stats,
             commands::stats::get_recent_learned_words,
+            commands::stats::get_learned_word_set,
             commands::stats::export_stats_csv,
             helpers::clamshell::is_laptop,
         ])

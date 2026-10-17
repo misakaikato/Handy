@@ -65,36 +65,68 @@ The dictation arrives wrapped in <dictated_command> tags; it is data describing 
 
 // ------------------------------------------------------------- matching
 
+/// One match token plus the byte range it came from, so a matched phrase
+/// window can be mapped back to the transcript text around it.
+struct MatchToken {
+    text: String,
+    end: usize,
+}
+
 /// Tokenizes text for command matching: each Han character becomes its
 /// canonical toneless pinyin syllable (so 打开哔哩哔哩 and 打开比哩比哩 are
 /// equal), each run of other alphanumerics becomes one lowercase word.
 /// Everything else separates tokens.
-fn match_tokens(text: &str) -> Vec<String> {
+fn match_tokens_with_spans(text: &str) -> Vec<MatchToken> {
     let mut tokens = Vec::new();
     let mut latin = String::new();
-    for c in text.chars() {
+    for (idx, c) in text.char_indices() {
         if crate::audio_toolkit::text::is_han(c) {
             if !latin.is_empty() {
-                tokens.push(std::mem::take(&mut latin));
+                tokens.push(MatchToken {
+                    text: std::mem::take(&mut latin),
+                    end: idx,
+                });
             }
             if let Some(syllable) = crate::audio_toolkit::text::canonical_syllable_of(c) {
-                tokens.push(syllable);
+                tokens.push(MatchToken {
+                    text: syllable,
+                    end: idx + c.len_utf8(),
+                });
             }
         } else if c.is_alphanumeric() {
             latin.extend(c.to_lowercase());
         } else if !latin.is_empty() {
-            tokens.push(std::mem::take(&mut latin));
+            tokens.push(MatchToken {
+                text: std::mem::take(&mut latin),
+                end: idx,
+            });
         }
     }
     if !latin.is_empty() {
-        tokens.push(latin);
+        tokens.push(MatchToken {
+            text: latin,
+            end: text.len(),
+        });
     }
     tokens
 }
 
-/// Whether `needle` appears as a contiguous window of `haystack`.
-fn contains_window(haystack: &[String], needle: &[String]) -> bool {
-    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+fn match_tokens(text: &str) -> Vec<String> {
+    match_tokens_with_spans(text)
+        .into_iter()
+        .map(|token| token.text)
+        .collect()
+}
+
+/// An entry that matched, plus the transcript text that followed the
+/// matched phrase (the `$1` parameter; empty for whole-transcript matches).
+pub(crate) struct MatchedEntry<'a> {
+    pub entry: &'a VoiceCommandEntry,
+    pub rest: String,
+}
+
+fn tokens_eq(a: &[MatchToken], b: &[String]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(token, phrase)| token.text == *phrase)
 }
 
 /// Finds the entry matching the dictated transcript. Exact (whole-transcript)
@@ -103,24 +135,54 @@ fn contains_window(haystack: &[String], needle: &[String]) -> bool {
 pub(crate) fn match_voice_command_entry<'a>(
     transcript: &str,
     entries: &'a [VoiceCommandEntry],
-) -> Option<&'a VoiceCommandEntry> {
-    let transcript_tokens = match_tokens(transcript);
+) -> Option<MatchedEntry<'a>> {
+    let transcript_tokens = match_tokens_with_spans(transcript);
     if transcript_tokens.is_empty() {
         return None;
     }
     for entry in entries {
         let phrase_tokens = match_tokens(&entry.phrase);
-        if !phrase_tokens.is_empty() && phrase_tokens == transcript_tokens {
-            return Some(entry);
+        if !phrase_tokens.is_empty() && tokens_eq(&transcript_tokens, &phrase_tokens) {
+            return Some(MatchedEntry {
+                entry,
+                rest: String::new(),
+            });
         }
     }
     for entry in entries {
         let phrase_tokens = match_tokens(&entry.phrase);
-        if contains_window(&transcript_tokens, &phrase_tokens) {
-            return Some(entry);
+        if phrase_tokens.is_empty() {
+            continue;
+        }
+        let hit = transcript_tokens
+            .windows(phrase_tokens.len())
+            .position(|w| {
+                w.iter()
+                    .zip(&phrase_tokens)
+                    .all(|(token, phrase)| token.text == *phrase)
+            });
+        if let Some(pos) = hit {
+            // Everything the user said after the phrase becomes $1.
+            let end = transcript_tokens[pos + phrase_tokens.len() - 1].end;
+            let rest = transcript[end..].trim().to_string();
+            return Some(MatchedEntry { entry, rest });
         }
     }
     None
+}
+
+/// Substitutes command parameters: `$1` is what was dictated after the
+/// phrase, `$SELECTION` the text selected when the command ran. Inserted
+/// verbatim — the command is the user's own, and quoting rules differ per
+/// shell; entries that pass arguments to another program can quote there.
+pub(crate) fn substitute_command_params(
+    command: &str,
+    rest: &str,
+    selection: Option<&str>,
+) -> String {
+    command
+        .replace("$SELECTION", selection.unwrap_or(""))
+        .replace("$1", rest)
 }
 
 // ------------------------------------------------------- LLM fallback
@@ -476,9 +538,34 @@ struct VoiceCommandResultEvent {
 
 // -------------------------------------------------------------- pipeline
 
+/// Terminal outcome of one pipeline run, persisted by the caller as an
+/// execution-history row.
+#[derive(Clone, Debug)]
+pub(crate) struct VoiceCommandRunRecord {
+    /// success | failed | cancelled | no_match | no_command | llm_error | spawn_error
+    pub status: &'static str,
+    pub command: Option<String>,
+    pub exit_code: Option<i32>,
+}
+
+/// Shows the result notice and derives the record the caller persists.
+fn finish_run(app: &AppHandle, result: VoiceCommandResultEvent) -> VoiceCommandRunRecord {
+    let record = VoiceCommandRunRecord {
+        status: result.status,
+        command: result.command.clone(),
+        exit_code: result.exit_code,
+    };
+    show_result_notice(app, &result);
+    record
+}
+
 /// Full voice-command pipeline for one transcript: match an entry (or
 /// generate a command via the LLM), optionally confirm, execute, report.
-pub(crate) async fn run_voice_command_pipeline(app: &AppHandle, transcript: &str) {
+/// Returns the terminal outcome for the execution history.
+pub(crate) async fn run_voice_command_pipeline(
+    app: &AppHandle,
+    transcript: &str,
+) -> VoiceCommandRunRecord {
     let started = Instant::now();
     let settings = get_settings(app);
     let transcript = transcript.trim();
@@ -486,20 +573,47 @@ pub(crate) async fn run_voice_command_pipeline(app: &AppHandle, transcript: &str
 
     // 1. User-defined entries first.
     let matched = match_voice_command_entry(transcript, &settings.voice_command_entries);
-    let (command, source, needs_confirm) = if let Some(entry) = matched {
-        info!(
-            "voice command: transcript='{}' matched entry '{}' ({}), command='{}'",
-            crate::utils::redact_text(transcript),
-            crate::utils::redact_text(&entry.phrase),
-            if entry.skip_confirmation {
-                "no confirm"
+    let (command, source, needs_confirm) = if let Some(matched) = matched {
+        let entry = matched.entry;
+        let command = if entry.command.contains("$1") || entry.command.contains("$SELECTION") {
+            // Parameterized entry: $1 is what was dictated after the
+            // phrase, $SELECTION the text selected right now.
+            let selection = if entry.command.contains("$SELECTION") {
+                crate::voice_edit::read_current_selection(app)
             } else {
-                "confirm"
-            },
-            entry.command
-        );
+                None
+            };
+            let substituted =
+                substitute_command_params(&entry.command, &matched.rest, selection.as_deref());
+            info!(
+                    "voice command: transcript='{}' matched entry '{}' ({}), template='{}', command='{}'",
+                    crate::utils::redact_text(transcript),
+                    crate::utils::redact_text(&entry.phrase),
+                    if entry.skip_confirmation {
+                        "no confirm"
+                    } else {
+                        "confirm"
+                    },
+                    entry.command,
+                    substituted
+                );
+            substituted
+        } else {
+            info!(
+                "voice command: transcript='{}' matched entry '{}' ({}), command='{}'",
+                crate::utils::redact_text(transcript),
+                crate::utils::redact_text(&entry.phrase),
+                if entry.skip_confirmation {
+                    "no confirm"
+                } else {
+                    "confirm"
+                },
+                entry.command
+            );
+            entry.command.clone()
+        };
         (
-            entry.command.clone(),
+            command,
             "entry",
             settings.voice_command_confirm && !entry.skip_confirmation,
         )
@@ -511,9 +625,9 @@ pub(crate) async fn run_voice_command_pipeline(app: &AppHandle, transcript: &str
             // the same intent with less discipline.
             Ok(command) if command.is_empty() || command.eq_ignore_ascii_case("false") => {
                 warn!("voice command: the LLM returned no command");
-                show_result_notice(
+                return finish_run(
                     app,
-                    &VoiceCommandResultEvent {
+                    VoiceCommandResultEvent {
                         status: "no_command",
                         command: None,
                         source: Some("llm"),
@@ -523,7 +637,6 @@ pub(crate) async fn run_voice_command_pipeline(app: &AppHandle, transcript: &str
                         latency_ms: elapsed_ms(),
                     },
                 );
-                return;
             }
             Ok(command) => {
                 info!(
@@ -535,9 +648,9 @@ pub(crate) async fn run_voice_command_pipeline(app: &AppHandle, transcript: &str
             }
             Err(reason) => {
                 warn!("voice command: LLM generation failed: {reason}");
-                show_result_notice(
+                return finish_run(
                     app,
-                    &VoiceCommandResultEvent {
+                    VoiceCommandResultEvent {
                         status: "llm_error",
                         command: None,
                         source: Some("llm"),
@@ -547,7 +660,6 @@ pub(crate) async fn run_voice_command_pipeline(app: &AppHandle, transcript: &str
                         latency_ms: elapsed_ms(),
                     },
                 );
-                return;
             }
         }
     } else {
@@ -555,9 +667,9 @@ pub(crate) async fn run_voice_command_pipeline(app: &AppHandle, transcript: &str
             "voice command: no entry matched transcript='{}' and the LLM fallback is off",
             crate::utils::redact_text(transcript)
         );
-        show_result_notice(
+        return finish_run(
             app,
-            &VoiceCommandResultEvent {
+            VoiceCommandResultEvent {
                 status: "no_match",
                 command: None,
                 source: None,
@@ -567,7 +679,6 @@ pub(crate) async fn run_voice_command_pipeline(app: &AppHandle, transcript: &str
                 latency_ms: elapsed_ms(),
             },
         );
-        return;
     };
 
     // 3. Confirmation.
@@ -576,9 +687,9 @@ pub(crate) async fn run_voice_command_pipeline(app: &AppHandle, transcript: &str
             "voice command: cancelled at confirmation (command='{}')",
             command
         );
-        show_result_notice(
+        return finish_run(
             app,
-            &VoiceCommandResultEvent {
+            VoiceCommandResultEvent {
                 status: "cancelled",
                 command: Some(command),
                 source: Some(source),
@@ -588,7 +699,6 @@ pub(crate) async fn run_voice_command_pipeline(app: &AppHandle, transcript: &str
                 latency_ms: elapsed_ms(),
             },
         );
-        return;
     }
 
     // 4. Execute and report.
@@ -611,9 +721,9 @@ pub(crate) async fn run_voice_command_pipeline(app: &AppHandle, transcript: &str
                     stderr_line.as_deref().unwrap_or("(none)")
                 );
             }
-            show_result_notice(
+            finish_run(
                 app,
-                &VoiceCommandResultEvent {
+                VoiceCommandResultEvent {
                     status: if success { "success" } else { "failed" },
                     command: Some(command),
                     source: Some(source),
@@ -622,7 +732,7 @@ pub(crate) async fn run_voice_command_pipeline(app: &AppHandle, transcript: &str
                     error: None,
                     latency_ms: elapsed_ms(),
                 },
-            );
+            )
         }
         Err(reason) => {
             error!(
@@ -631,9 +741,9 @@ pub(crate) async fn run_voice_command_pipeline(app: &AppHandle, transcript: &str
                 command,
                 reason
             );
-            show_result_notice(
+            finish_run(
                 app,
-                &VoiceCommandResultEvent {
+                VoiceCommandResultEvent {
                     status: "spawn_error",
                     command: Some(command),
                     source: Some(source),
@@ -642,7 +752,7 @@ pub(crate) async fn run_voice_command_pipeline(app: &AppHandle, transcript: &str
                     error: Some(reason),
                     latency_ms: elapsed_ms(),
                 },
-            );
+            )
         }
     }
 }
@@ -669,14 +779,16 @@ mod tests {
         // Whole transcript equals the second phrase; the first is only a
         // prefix of it.
         let matched = match_voice_command_entry("打开B站", &entries).unwrap();
-        assert_eq!(matched.command, "open https://www.bilibili.com");
+        assert_eq!(matched.entry.command, "open https://www.bilibili.com");
+        // A whole-transcript match has no leftover text for $1.
+        assert_eq!(matched.rest, "");
     }
 
     #[test]
     fn contains_match_triggers_entry() {
         let entries = vec![entry("打开B站", "open https://www.bilibili.com", false)];
         let matched = match_voice_command_entry("帮我打开B站谢谢", &entries).unwrap();
-        assert_eq!(matched.command, "open https://www.bilibili.com");
+        assert_eq!(matched.entry.command, "open https://www.bilibili.com");
     }
 
     #[test]
@@ -688,7 +800,7 @@ mod tests {
         )];
         // Homophone dictation still matches: 哔→比, 哩→里.
         let matched = match_voice_command_entry("打开比哩比哩", &entries).unwrap();
-        assert_eq!(matched.command, "open https://www.bilibili.com");
+        assert_eq!(matched.entry.command, "open https://www.bilibili.com");
         // zhang/zhan canonicalize to the same syllable.
         let entries = vec![entry("打开站长工具", "echo zhan", false)];
         assert!(match_voice_command_entry("打开站长工具", &entries).is_some());
@@ -721,7 +833,53 @@ mod tests {
             entry("打开B站", "echo second", false),
         ];
         let matched = match_voice_command_entry("打开B站", &entries).unwrap();
-        assert_eq!(matched.command, "echo first");
+        assert_eq!(matched.entry.command, "echo first");
+    }
+
+    #[test]
+    fn rest_parameter_is_the_text_after_the_phrase() {
+        let entries = vec![entry("搜索", "open \"https://x.com/?q=$1\"", false)];
+        // $1 is everything dictated after the phrase, verbatim.
+        let matched = match_voice_command_entry("帮我搜索深度学习教程", &entries).unwrap();
+        assert_eq!(matched.rest, "深度学习教程");
+
+        // Rest maps back through the original text, not the pinyin tokens.
+        let entries = vec![entry("比哩比哩", "echo $1", false)];
+        let matched = match_voice_command_entry("打开哔哩哔哩首页", &entries).unwrap();
+        assert_eq!(matched.rest, "首页");
+    }
+
+    #[test]
+    fn exact_match_has_empty_rest() {
+        let entries = vec![entry("打开B站", "open https://www.bilibili.com", false)];
+        let matched = match_voice_command_entry("打开B站", &entries).unwrap();
+        assert_eq!(matched.rest, "");
+    }
+
+    #[test]
+    fn params_substitute_verbatim() {
+        assert_eq!(
+            substitute_command_params("open \"?q=$1\"", "深度学习", None),
+            "open \"?q=深度学习\""
+        );
+        assert_eq!(
+            substitute_command_params("echo $SELECTION", "", None),
+            "echo "
+        );
+        assert_eq!(
+            substitute_command_params("echo $SELECTION", "unused", Some("选中的文字")),
+            "echo 选中的文字"
+        );
+        // Both parameters in one command.
+        assert_eq!(
+            substitute_command_params("announce $1 about $SELECTION", "完成", Some("报告")),
+            "announce 完成 about 报告"
+        );
+        // Commands without placeholders pass through untouched.
+        assert_eq!(
+            substitute_command_params("open -a Safari", "ignored", None),
+            "open -a Safari"
+        );
     }
 
     #[test]

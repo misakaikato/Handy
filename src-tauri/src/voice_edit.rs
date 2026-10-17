@@ -62,6 +62,12 @@ pub fn capture_selection_for_recording(app: &AppHandle) -> bool {
     true
 }
 
+/// Reads the currently selected text of the focused app without storing it
+/// — for one-off consumers like voice-command `$SELECTION` substitution.
+pub fn read_current_selection(app: &AppHandle) -> Option<String> {
+    read_selected_text(app)
+}
+
 /// Reads the selected text of the focused app. macOS tries the Accessibility
 /// API first (which also lets secure fields be skipped); every platform
 /// falls back to simulating the copy shortcut and reading the clipboard,

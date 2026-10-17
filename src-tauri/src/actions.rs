@@ -2013,7 +2013,8 @@ fn stop_and_process_voice_command(app: &AppHandle, binding_id: &str) {
 
                 show_processing_overlay(&ah);
                 let post_process_started = Instant::now();
-                crate::voice_command::run_voice_command_pipeline(&ah, &transcription).await;
+                let record =
+                    crate::voice_command::run_voice_command_pipeline(&ah, &transcription).await;
 
                 // Record the run for the Stats page. The pipeline resolved
                 // (matched, generated, executed or declined) inside the
@@ -2032,6 +2033,24 @@ fn stop_and_process_voice_command(app: &AppHandle, binding_id: &str) {
                     false,
                     Duration::ZERO,
                 );
+
+                // Persist the execution outcome (command, status, exit code)
+                // off the hot path; failures only log.
+                let history_transcript = transcription.clone();
+                let history_app = ah.clone();
+                std::thread::spawn(move || {
+                    let Some(hm) = history_app.try_state::<Arc<HistoryManager>>() else {
+                        return;
+                    };
+                    if let Err(err) = hm.record_voice_command_history(
+                        &history_transcript,
+                        record.status,
+                        record.command.as_deref(),
+                        record.exit_code,
+                    ) {
+                        debug!("Failed to record voice-command history: {err}");
+                    }
+                });
 
                 utils::hide_recording_overlay(&ah);
                 set_tray_state(&ah, TrayIconState::Idle);
