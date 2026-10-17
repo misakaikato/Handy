@@ -367,7 +367,15 @@
         "exportTxt": "Export TXT",
         "exportJson": "Export JSON",
         "exportSuccess": "Exported {{count}} words.",
-        "exportError": "Export failed."
+        "exportError": "Export failed.",
+        "wordHeader": "Word",
+        "editHint": "Click to edit",
+        "editTooLong": "Words must be 50 characters or fewer.",
+        "count_one": "{{count}} word",
+        "count_other": "{{count}} words",
+        "empty": "No custom words yet. Add one above or import a list.",
+        "filterPlaceholder": "Filter words",
+        "filterEmpty": "No words match the filter."
       },
       "autoLearnCustomWords": {
         "title": "Learn Custom Words",

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -18,10 +18,31 @@ const normalizeCustomWord = (word: string) =>
     .replace(/\s+/g, " ")
     .trim();
 
+const MAX_WORD_LENGTH = 50;
+/** Show the filter box once the list grows beyond this many entries. */
+const FILTER_THRESHOLD = 15;
+
 interface ImportPreviewState {
   fileName: string;
   preview: WordlistPreview;
 }
+
+const RemoveIcon: React.FC = () => (
+  <svg
+    className="w-3 h-3"
+    fill="none"
+    stroke="currentColor"
+    viewBox="0 0 24 24"
+    aria-hidden="true"
+  >
+    <path
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeWidth={2}
+      d="M6 18L18 6M6 6l12 12"
+    />
+  </svg>
+);
 
 export const CustomWords: React.FC<CustomWordsProps> = React.memo(
   ({ descriptionMode = "tooltip", grouped = false }) => {
@@ -29,14 +50,21 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
     const { getSetting, updateSetting, isUpdating, refreshSettings } =
       useSettings();
     const [newWord, setNewWord] = useState("");
+    const [filter, setFilter] = useState("");
+    /** Index into `customWords` of the row being edited, if any. */
+    const [editingIndex, setEditingIndex] = useState<number | null>(null);
+    const [editDraft, setEditDraft] = useState("");
+    /** Set when Escape cancelled the edit, so the follow-up blur is a no-op. */
+    const editCancelledRef = useRef(false);
     const [importPreview, setImportPreview] =
       useState<ImportPreviewState | null>(null);
     const [importBusy, setImportBusy] = useState(false);
     const customWords = getSetting("custom_words") || [];
     const normalizedWord = normalizeCustomWord(newWord);
+    const wordsDisabled = isUpdating("custom_words");
 
     const handleAddWord = () => {
-      if (normalizedWord && normalizedWord.length <= 50) {
+      if (normalizedWord && normalizedWord.length <= MAX_WORD_LENGTH) {
         if (customWords.includes(normalizedWord)) {
           toast.error(
             t("settings.advanced.customWords.duplicate", {
@@ -62,6 +90,74 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
         e.preventDefault();
         handleAddWord();
       }
+    };
+
+    const startEdit = (index: number) => {
+      setEditingIndex(index);
+      setEditDraft(customWords[index]);
+    };
+
+    const cancelEdit = () => {
+      editCancelledRef.current = true;
+      setEditingIndex(null);
+      setEditDraft("");
+    };
+
+    const commitEdit = () => {
+      if (editCancelledRef.current) {
+        editCancelledRef.current = false;
+        return;
+      }
+      if (editingIndex === null) {
+        return;
+      }
+      const index = editingIndex;
+      const next = normalizeCustomWord(editDraft);
+      const current = customWords[index];
+      setEditingIndex(null);
+      setEditDraft("");
+      if (!next || next === current) {
+        return;
+      }
+      if (next.length > MAX_WORD_LENGTH) {
+        toast.error(t("settings.advanced.customWords.editTooLong"));
+        return;
+      }
+      const duplicates = customWords.filter(
+        (word, i) => i !== index && word === next,
+      );
+      if (duplicates.length > 0) {
+        toast.error(
+          t("settings.advanced.customWords.duplicate", { word: next }),
+        );
+        return;
+      }
+      const updated = [...customWords];
+      updated[index] = next;
+      updateSetting("custom_words", updated);
+    };
+
+    const handleEditKeyPress = (e: React.KeyboardEvent) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        commitEdit();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        cancelEdit();
+      }
+    };
+
+    const trimmedFilter = filter.trim().toLowerCase();
+    const visibleWords = trimmedFilter
+      ? customWords.filter((word) => word.toLowerCase().includes(trimmedFilter))
+      : customWords;
+
+    const handleFilterChange = (next: string) => {
+      // Commit a pending edit before rows can disappear under the filter.
+      if (editingIndex !== null && next.trim() !== filter.trim()) {
+        commitEdit();
+      }
+      setFilter(next);
     };
 
     const handleImport = async () => {
@@ -167,14 +263,14 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
               onKeyDown={handleKeyPress}
               placeholder={t("settings.advanced.customWords.placeholder")}
               variant="compact"
-              disabled={isUpdating("custom_words")}
+              disabled={wordsDisabled}
             />
             <Button
               onClick={handleAddWord}
               disabled={
                 !normalizedWord ||
-                normalizedWord.length > 50 ||
-                isUpdating("custom_words")
+                normalizedWord.length > MAX_WORD_LENGTH ||
+                wordsDisabled
               }
               variant="primary"
               size="md"
@@ -190,7 +286,7 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
         >
           <Button
             onClick={handleImport}
-            disabled={importBusy || isUpdating("custom_words")}
+            disabled={importBusy || wordsDisabled}
             variant="secondary"
             size="sm"
           >
@@ -198,7 +294,7 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
           </Button>
           <Button
             onClick={() => handleExport("txt")}
-            disabled={customWords.length === 0 || isUpdating("custom_words")}
+            disabled={customWords.length === 0 || wordsDisabled}
             variant="secondary"
             size="sm"
           >
@@ -206,7 +302,7 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
           </Button>
           <Button
             onClick={() => handleExport("json")}
-            disabled={customWords.length === 0 || isUpdating("custom_words")}
+            disabled={customWords.length === 0 || wordsDisabled}
             variant="secondary"
             size="sm"
           >
@@ -232,7 +328,7 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
             <div className="flex flex-wrap gap-2">
               <Button
                 onClick={() => handleApplyImport(false)}
-                disabled={importBusy || isUpdating("custom_words")}
+                disabled={importBusy || wordsDisabled}
                 variant="primary"
                 size="sm"
               >
@@ -240,7 +336,7 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
               </Button>
               <Button
                 onClick={() => handleApplyImport(true)}
-                disabled={importBusy || isUpdating("custom_words")}
+                disabled={importBusy || wordsDisabled}
                 variant="secondary"
                 size="sm"
               >
@@ -257,40 +353,124 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
             </div>
           </div>
         )}
-        {customWords.length > 0 && (
-          <div
-            className={`px-4 p-2 ${
-              grouped ? "" : "rounded-lg border border-mid-gray/20"
-            } flex flex-wrap gap-1`}
-          >
-            {customWords.map((word) => (
-              <Button
-                key={word}
-                onClick={() => handleRemoveWord(word)}
-                disabled={isUpdating("custom_words")}
-                variant="secondary"
-                size="sm"
-                className="inline-flex items-center gap-1 cursor-pointer"
-                aria-label={t("settings.advanced.customWords.remove", { word })}
-              >
-                <span>{word}</span>
-                <svg
-                  className="w-3 h-3"
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M6 18L18 6M6 6l12 12"
-                  />
-                </svg>
-              </Button>
-            ))}
+        <div className={grouped ? "" : "rounded-lg border border-mid-gray/20"}>
+          <div className="px-4 py-2 flex items-center justify-between gap-3">
+            <p className="text-xs text-mid-gray">
+              {t("settings.advanced.customWords.count", {
+                count: customWords.length,
+              })}
+            </p>
+            {customWords.length > FILTER_THRESHOLD && (
+              <Input
+                type="text"
+                className="max-w-40"
+                value={filter}
+                onChange={(e) => handleFilterChange(e.target.value)}
+                placeholder={t(
+                  "settings.advanced.customWords.filterPlaceholder",
+                )}
+                variant="compact"
+                aria-label={t(
+                  "settings.advanced.customWords.filterPlaceholder",
+                )}
+              />
+            )}
           </div>
-        )}
+          {customWords.length === 0 ? (
+            <p
+              className={`px-4 pb-3 pt-1 text-sm text-text/50 ${
+                grouped ? "border-t border-mid-gray/20" : ""
+              }`}
+            >
+              {t("settings.advanced.customWords.empty")}
+            </p>
+          ) : (
+            <div className="max-h-80 overflow-y-auto border-t border-mid-gray/20">
+              <table className="w-full text-sm">
+                <thead className="sticky top-0 bg-background z-10">
+                  <tr className="text-xs text-mid-gray">
+                    <th className="text-start font-medium px-4 py-2 w-8">#</th>
+                    <th className="text-start font-medium py-2 pr-4">
+                      {t("settings.advanced.customWords.wordHeader")}
+                    </th>
+                    <th className="w-10 px-2" aria-label="actions" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleWords.length === 0 && (
+                    <tr>
+                      <td
+                        colSpan={3}
+                        className="px-4 py-3 text-sm text-text/50"
+                      >
+                        {t("settings.advanced.customWords.filterEmpty")}
+                      </td>
+                    </tr>
+                  )}
+                  {visibleWords.map((word) => {
+                    const index = customWords.indexOf(word);
+                    const editing = editingIndex === index;
+                    return (
+                      <tr
+                        key={word}
+                        className="border-t border-mid-gray/10 hover:bg-mid-gray/5"
+                      >
+                        <td className="px-4 py-1.5 text-mid-gray tabular-nums align-middle">
+                          {index + 1}
+                        </td>
+                        <td className="py-1 pr-4 align-middle">
+                          {editing ? (
+                            <Input
+                              type="text"
+                              className="max-w-72"
+                              value={editDraft}
+                              autoFocus
+                              onFocus={(e) => e.target.select()}
+                              onChange={(e) => setEditDraft(e.target.value)}
+                              onBlur={commitEdit}
+                              onKeyDown={handleEditKeyPress}
+                              disabled={wordsDisabled}
+                              variant="compact"
+                            />
+                          ) : (
+                            <button
+                              type="button"
+                              className="text-start rounded px-1.5 py-0.5 -mx-1.5 cursor-pointer hover:bg-logo-primary/10 focus:outline-none focus:bg-logo-primary/20 truncate max-w-72 inline-block"
+                              onClick={() => startEdit(index)}
+                              disabled={wordsDisabled}
+                              title={t(
+                                "settings.advanced.customWords.editHint",
+                              )}
+                              aria-label={t(
+                                "settings.advanced.customWords.editHint",
+                              )}
+                            >
+                              {word}
+                            </button>
+                          )}
+                        </td>
+                        <td className="px-2 py-1 text-center align-middle">
+                          <Button
+                            onClick={() => handleRemoveWord(word)}
+                            disabled={wordsDisabled}
+                            variant="ghost"
+                            size="sm"
+                            aria-label={t(
+                              "settings.advanced.customWords.remove",
+                              { word },
+                            )}
+                          >
+                            <RemoveIcon />
+                          </Button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       </>
     );
   },

@@ -367,7 +367,14 @@
         "exportTxt": "导出 TXT",
         "exportJson": "导出 JSON",
         "exportSuccess": "已导出 {{count}} 个词。",
-        "exportError": "导出失败。"
+        "exportError": "导出失败。",
+        "wordHeader": "词汇",
+        "editHint": "点击修改",
+        "editTooLong": "词汇长度不能超过 50 个字符。",
+        "count": "共 {{count}} 个词",
+        "empty": "还没有自定义词汇，可在上方添加或导入列表。",
+        "filterPlaceholder": "筛选词汇",
+        "filterEmpty": "没有符合筛选条件的词汇。"
       },
       "autoLearnCustomWords": {
         "title": "自动学习自定义词汇",
