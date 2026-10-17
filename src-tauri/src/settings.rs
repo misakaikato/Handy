@@ -94,6 +94,22 @@ pub struct LLMPrompt {
     pub prompt: String,
 }
 
+/// One user-defined voice command: a spoken phrase (matched exactly, as a
+/// substring, or by toneless pinyin) mapped to a shell command.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Type)]
+pub struct VoiceCommandEntry {
+    pub id: String,
+    /// Spoken phrase / keywords that trigger this command (e.g. "打开B站").
+    pub phrase: String,
+    /// Shell command to execute (e.g. `open https://www.bilibili.com`).
+    pub command: String,
+    /// When set, this entry skips the run-confirmation dialog even while
+    /// confirmations are enabled globally. LLM-generated commands can never
+    /// set this — only user-authored entries carry it.
+    #[serde(default)]
+    pub skip_confirmation: bool,
+}
+
 /// Request format a post-processing endpoint speaks. Built-in providers have a
 /// fixed format; only the custom provider lets the user change it.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, Type)]
@@ -595,6 +611,26 @@ pub struct AppSettings {
     /// ${instruction} placeholders.
     #[serde(default = "default_voice_edit_prompt")]
     pub voice_edit_prompt: String,
+    /// Overall timeout applied to every post-processing LLM request
+    /// (non-streaming: the whole request; streaming: connect/headers and
+    /// the wait for the first token — see `llm_client`). When it fires, the
+    /// raw transcript is pasted instead of hanging.
+    #[serde(default = "default_post_process_timeout_secs")]
+    pub post_process_timeout_secs: u64,
+    /// Enable the voice-command shortcut: dictate a phrase and have it run
+    /// as (or mapped to) a shell command instead of being pasted.
+    #[serde(default)]
+    pub voice_command_enabled: bool,
+    /// When no user-defined entry matches the dictated phrase, ask the
+    /// configured post-processing LLM to generate the command.
+    #[serde(default = "default_voice_command_fallback_llm")]
+    pub voice_command_fallback_llm: bool,
+    /// Show a confirmation dialog before executing a voice command.
+    #[serde(default = "default_voice_command_confirm")]
+    pub voice_command_confirm: bool,
+    /// User-defined phrase → command mappings, tried before the LLM fallback.
+    #[serde(default)]
+    pub voice_command_entries: Vec<VoiceCommandEntry>,
 }
 
 fn default_model() -> String {
@@ -721,6 +757,21 @@ pub(crate) fn default_voice_edit_prompt() -> String {
 
 fn default_paste_delay_after_ms() -> u64 {
     50
+}
+
+/// Default timeout for post-processing LLM requests. Long enough for a
+/// cloud rewrite of a long dictation, short enough that a dead endpoint
+/// (e.g. LM Studio not running) falls back to the raw transcript quickly.
+fn default_post_process_timeout_secs() -> u64 {
+    15
+}
+
+fn default_voice_command_fallback_llm() -> bool {
+    true
+}
+
+fn default_voice_command_confirm() -> bool {
+    true
 }
 
 /// Default modifier hold for the legacy paste chord: a little under the
@@ -1068,6 +1119,23 @@ pub fn get_default_settings() -> AppSettings {
         },
     );
 
+    // Voice command is off by default (voice_command_enabled); the binding
+    // only registers once the user turns the feature on.
+    #[cfg(target_os = "macos")]
+    let default_voice_command_shortcut = "option+shift+c";
+    #[cfg(not(target_os = "macos"))]
+    let default_voice_command_shortcut = "ctrl+shift+c";
+    bindings.insert(
+        "voice_command".to_string(),
+        ShortcutBinding {
+            id: "voice_command".to_string(),
+            name: "Voice Command".to_string(),
+            description: "Turns a dictated phrase into a shell command and runs it.".to_string(),
+            default_binding: default_voice_command_shortcut.to_string(),
+            current_binding: default_voice_command_shortcut.to_string(),
+        },
+    );
+
     AppSettings {
         settings_schema_version: default_settings_schema_version(),
         bindings,
@@ -1142,6 +1210,11 @@ pub fn get_default_settings() -> AppSettings {
         post_process_thinking: PostProcessThinking::default(),
         voice_edit_enabled: false,
         voice_edit_prompt: default_voice_edit_prompt(),
+        post_process_timeout_secs: default_post_process_timeout_secs(),
+        voice_command_enabled: false,
+        voice_command_fallback_llm: default_voice_command_fallback_llm(),
+        voice_command_confirm: default_voice_command_confirm(),
+        voice_command_entries: Vec::new(),
     }
 }
 
@@ -1156,6 +1229,12 @@ impl AppSettings {
         self.post_process_providers
             .iter()
             .find(|provider| provider.id == self.post_process_provider_id)
+    }
+
+    /// The post-processing request timeout, clamped to a sane range and
+    /// converted to a `Duration`.
+    pub fn post_process_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.post_process_timeout_secs.clamp(1, 300))
     }
 
     pub fn post_process_provider(&self, provider_id: &str) -> Option<&PostProcessProvider> {

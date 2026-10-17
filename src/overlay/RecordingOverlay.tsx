@@ -51,6 +51,10 @@ const RecordingOverlay: React.FC = () => {
   });
   const [phase, setPhase] = useState<StreamPhase>("listening");
   const [workKind, setWorkKind] = useState<StreamWorkKind>("transcribing");
+  // Brief non-blocking notice shown in place of the working label — e.g.
+  // "post-processing failed, raw transcript pasted". Cleared on the next
+  // session.
+  const [notice, setNotice] = useState<string | null>(null);
   const [elapsed, setElapsed] = useState(0);
   // Bumped on each new streaming session so the Live card remounts fresh (replays
   // the pop-in, and never animates in from the previous panel's open size).
@@ -82,6 +86,7 @@ const RecordingOverlay: React.FC = () => {
           smoothedLevelsRef.current = Array(16).fill(0);
           setLevels(Array(WAVE_BARS).fill(0));
           setStreamText({ committed: "", tentative: "" });
+          setNotice(null);
         }
 
         await syncLanguageFromSettings();
@@ -111,7 +116,21 @@ const RecordingOverlay: React.FC = () => {
       const unlistenHide = await listen("hide-overlay", () => {
         setIsVisible(false);
         setCaptureReady(false);
+        setNotice(null);
       });
+
+      const unlistenNotice = await listen<{ mode: string }>(
+        "post-process-failed",
+        (event) => {
+          // `i18n.t` (not the mount-time `t`) so a language change made
+          // after this listener registered is honored.
+          setNotice(
+            event.payload.mode === "voice_edit"
+              ? i18n.t("overlay.postProcessFailedVoiceEdit")
+              : i18n.t("overlay.postProcessFailed"),
+          );
+        },
+      );
 
       const unlistenReady = await listen("recording-ready", () => {
         setElapsed(0);
@@ -170,6 +189,7 @@ const RecordingOverlay: React.FC = () => {
       return () => {
         unlistenShow();
         unlistenHide();
+        unlistenNotice();
         unlistenReady();
         unlistenLevel();
         unlistenStream();
@@ -275,12 +295,14 @@ const RecordingOverlay: React.FC = () => {
 
   // spinner (left) | label (center) | cancel (right) — same 3-zone grid as the
   // listening row, so the label is centered.
-  const workingRow = (label: string, showCancel: boolean) => (
+  const workingRow = (label: string, showCancel: boolean, isNotice = false) => (
     <div className="sbase">
       <div className="sbase-l">
         <span className="sspinner" />
       </div>
-      <span className="swork-label">{label}</span>
+      <span className={`swork-label ${isNotice ? "snotice" : ""}`}>
+        {label}
+      </span>
       <div className="sbase-r">{showCancel && cancelBtn}</div>
     </div>
   );
@@ -334,10 +356,12 @@ const RecordingOverlay: React.FC = () => {
           </div>
           {working
             ? workingRow(
-                workKind === "polishing"
-                  ? t("overlay.processing")
-                  : transcribingLabel,
+                notice ??
+                  (workKind === "polishing"
+                    ? t("overlay.processing")
+                    : transcribingLabel),
                 true,
+                notice !== null,
               )
             : listeningRow(open, true)}
         </div>
@@ -350,7 +374,8 @@ const RecordingOverlay: React.FC = () => {
   // width between them; the cancel button is in both rows so it stays put.
   const working = state === "transcribing" || state === "processing";
   const workLabel =
-    state === "processing" ? t("overlay.processing") : transcribingLabel;
+    notice ??
+    (state === "processing" ? t("overlay.processing") : transcribingLabel);
 
   return (
     <div
@@ -360,7 +385,9 @@ const RecordingOverlay: React.FC = () => {
       <div
         className={`scard compact ${working && isVisible ? "cworking" : ""}`}
       >
-        {working ? workingRow(workLabel, true) : listeningRow(false, true)}
+        {working
+          ? workingRow(workLabel, true, notice !== null)
+          : listeningRow(false, true)}
       </div>
     </div>
   );

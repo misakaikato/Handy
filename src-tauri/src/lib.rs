@@ -30,6 +30,7 @@ mod transcription_coordinator;
 mod tray;
 mod tray_i18n;
 mod utils;
+mod voice_command;
 mod voice_edit;
 mod wordlist;
 
@@ -368,6 +369,7 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     // Create the recording overlay window (hidden by default)
     utils::create_recording_overlay(app_handle);
     auto_learn::create_learned_toast(app_handle);
+    voice_command::create_confirm_window(app_handle);
 }
 
 #[tauri::command]
@@ -424,6 +426,19 @@ mod headless_guard_tests {
     #[test]
     fn converts_worker_panics_to_runtime_failures() {
         assert_eq!(run_headless_guarded(|| panic!("simulated failure")), 1);
+    }
+}
+
+/// Keeps `src/bindings.ts` in sync with the command/event registry: a plain
+/// `cargo test` run (debug) regenerates it, the same export a dev launch
+/// performs. Release/CI test runs skip the write.
+#[cfg(all(test, debug_assertions))]
+mod binding_export_tests {
+    use super::{build_specta_builder, export_bindings_for_frontend};
+
+    #[test]
+    fn typescript_bindings_stay_in_sync() {
+        export_bindings_for_frontend(&build_specta_builder());
     }
 }
 
@@ -626,34 +641,12 @@ fn run_headless_transcription(app: &AppHandle, args: &CliArgs) -> i32 {
     0
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run(cli_args: CliArgs) {
-    // Avoid ggml-metal residency-set teardown assertions when a native engine
-    // outlives the Tauri shutdown sequence (#1902). This must happen before
-    // transcribe-cpp initializes its Metal device. Advanced users can restore
-    // upstream residency behavior with HANDY_METAL_RESIDENCY=1.
-    #[cfg(target_os = "macos")]
-    if std::env::var("HANDY_METAL_RESIDENCY").as_deref() == Ok("1") {
-        // ggml treats GGML_METAL_NO_RESIDENCY as presence-based, so remove an
-        // inherited value as well when explicitly opting back in.
-        std::env::remove_var("GGML_METAL_NO_RESIDENCY");
-    } else {
-        std::env::set_var("GGML_METAL_NO_RESIDENCY", "1");
-    }
-
-    // Pin glibc's dynamic mmap threshold before the first large allocation,
-    // so per-dictation transient buffers are returned to the OS on free
-    // instead of accumulating in malloc arenas (#1792). No-op off Linux/glibc.
-    memory::init_allocator();
-
-    // Detect portable mode before anything else
-    portable::init();
-
-    // Parse console logging directives from RUST_LOG, falling back to info-level logging
-    // when the variable is unset
-    let console_filter = build_console_filter();
-
-    let specta_builder = Builder::<tauri::Wry>::new()
+/// The specta command/event registry. Shared by `run()`'s invoke handler and
+/// the TypeScript binding export, so `cargo test` (which calls
+/// `export_bindings_for_frontend`) can regenerate `src/bindings.ts` without
+/// launching the app.
+fn build_specta_builder() -> Builder<tauri::Wry> {
+    Builder::<tauri::Wry>::new()
         .commands(collect_commands![
             shortcut::change_binding,
             shortcut::reset_binding,
@@ -709,6 +702,12 @@ pub fn run(cli_args: CliArgs) {
             shortcut::change_post_process_thinking_setting,
             shortcut::change_voice_edit_enabled_setting,
             shortcut::change_voice_edit_prompt_setting,
+            shortcut::change_post_process_timeout_secs_setting,
+            shortcut::change_voice_command_enabled_setting,
+            shortcut::change_voice_command_fallback_llm_setting,
+            shortcut::change_voice_command_confirm_setting,
+            shortcut::update_voice_command_entries,
+            voice_command::resolve_voice_command_confirmation,
             shortcut::suspend_all_bindings,
             shortcut::resume_all_bindings,
             shortcut::change_mute_while_recording_setting,
@@ -797,15 +796,52 @@ pub fn run(cli_args: CliArgs) {
             managers::history::HistoryUpdatePayload,
             managers::transcription::StreamTextEvent,
             managers::transcription::StreamPhaseEvent,
-        ]);
+        ])
+}
 
-    #[cfg(debug_assertions)] // <- Only export on non-release builds
-    specta_builder
+/// Regenerates `src/bindings.ts` from the current command/event registry.
+/// Mirrors the export `run()` performs on debug launches; invoked by a unit
+/// test so a plain `cargo test` keeps the frontend bindings in sync.
+#[cfg(debug_assertions)]
+fn export_bindings_for_frontend(builder: &Builder<tauri::Wry>) {
+    builder
         .export(
             Typescript::default().bigint(BigIntExportBehavior::Number),
             "../src/bindings.ts",
         )
         .expect("Failed to export typescript bindings");
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run(cli_args: CliArgs) {
+    // Avoid ggml-metal residency-set teardown assertions when a native engine
+    // outlives the Tauri shutdown sequence (#1902). This must happen before
+    // transcribe-cpp initializes its Metal device. Advanced users can restore
+    // upstream residency behavior with HANDY_METAL_RESIDENCY=1.
+    #[cfg(target_os = "macos")]
+    if std::env::var("HANDY_METAL_RESIDENCY").as_deref() == Ok("1") {
+        // ggml treats GGML_METAL_NO_RESIDENCY as presence-based, so remove an
+        // inherited value as well when explicitly opting back in.
+        std::env::remove_var("GGML_METAL_NO_RESIDENCY");
+    } else {
+        std::env::set_var("GGML_METAL_NO_RESIDENCY", "1");
+    }
+
+    // Pin glibc's dynamic mmap threshold before the first large allocation,
+    // so per-dictation transient buffers are returned to the OS on free
+    // instead of accumulating in malloc arenas (#1792). No-op off Linux/glibc.
+    memory::init_allocator();
+
+    // Detect portable mode before anything else
+    portable::init();
+
+    // Parse console logging directives from RUST_LOG, falling back to info-level logging
+    // when the variable is unset
+    let console_filter = build_console_filter();
+
+    let specta_builder = build_specta_builder();
+    #[cfg(debug_assertions)] // <- Only export on non-release builds
+    export_bindings_for_frontend(&specta_builder);
 
     let invoke_handler = specta_builder.invoke_handler();
 

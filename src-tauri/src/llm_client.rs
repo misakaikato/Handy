@@ -227,11 +227,45 @@ fn build_headers(provider: &PostProcessProvider, api_key: &str) -> Result<Header
     Ok(headers)
 }
 
-/// Create an HTTP client with provider-specific headers
-fn create_client(provider: &PostProcessProvider, api_key: &str) -> Result<reqwest::Client, String> {
+/// Create an HTTP client with provider-specific headers. `timeout` bounds
+/// the whole request (connect + headers + body) for non-streaming calls.
+fn create_client(
+    provider: &PostProcessProvider,
+    api_key: &str,
+    timeout: Duration,
+) -> Result<reqwest::Client, String> {
+    build_client(provider, api_key, Some(timeout), timeout)
+}
+
+/// Streaming variant: only the connect phase is bounded at the client level.
+/// The stream itself is governed by the phased deadlines in
+/// `send_chat_completion_streaming` (first token, then per-chunk idle), so a
+/// productive stream longer than `timeout` is not cut off mid-typing.
+fn create_streaming_client(
+    provider: &PostProcessProvider,
+    api_key: &str,
+    timeout: Duration,
+) -> Result<reqwest::Client, String> {
+    build_client(provider, api_key, None, timeout)
+}
+
+fn build_client(
+    provider: &PostProcessProvider,
+    api_key: &str,
+    request_timeout: Option<Duration>,
+    connect_timeout_budget: Duration,
+) -> Result<reqwest::Client, String> {
     let headers = build_headers(provider, api_key)?;
-    reqwest::Client::builder()
+    // A host that never answers the handshake should fail long before the
+    // overall timeout; cap the connect phase separately.
+    let connect_timeout = connect_timeout_budget.min(Duration::from_secs(10));
+    let mut builder = reqwest::Client::builder()
         .default_headers(headers)
+        .connect_timeout(connect_timeout);
+    if let Some(timeout) = request_timeout {
+        builder = builder.timeout(timeout);
+    }
+    builder
         .build()
         .map_err(|e| report_reqwest_error("Failed to build HTTP client", &e))
 }
@@ -351,19 +385,23 @@ fn report_reqwest_error(context: &str, error: &reqwest::Error) -> String {
 
 /// Send a chat completion request to an OpenAI-compatible API
 /// Returns Ok(Some(content)) on success, Ok(None) if response has no content,
-/// or Err on actual errors (HTTP, parsing, etc.)
+/// or Err on actual errors (HTTP, parsing, timeout, etc.)
 pub async fn send_chat_completion(
     provider: &PostProcessProvider,
     api_key: String,
     model: &str,
     prompt: String,
     thinking: PostProcessThinking,
+    timeout: Duration,
 ) -> Result<Option<String>, String> {
     if provider.api_format == PostProcessApiFormat::Anthropic {
-        return send_anthropic_message(provider, api_key, model, prompt).await;
+        return send_anthropic_message(provider, api_key, model, prompt, timeout).await;
     }
 
-    send_chat_completion_with_schema(provider, api_key, model, prompt, None, None, thinking).await
+    send_chat_completion_with_schema(
+        provider, api_key, model, prompt, None, None, thinking, timeout,
+    )
+    .await
 }
 
 /// Send a chat completion request with structured output support.
@@ -376,6 +414,7 @@ pub async fn send_chat_completion(
 /// fields with 400), so a 400/422 answer to such a request triggers one retry
 /// without the fields, and the rejection is remembered per (base_url, model)
 /// so later requests skip the failing attempt entirely.
+#[allow(clippy::too_many_arguments)]
 pub async fn send_chat_completion_with_schema(
     provider: &PostProcessProvider,
     api_key: String,
@@ -384,6 +423,7 @@ pub async fn send_chat_completion_with_schema(
     system_prompt: Option<String>,
     json_schema: Option<Value>,
     thinking: PostProcessThinking,
+    timeout: Duration,
 ) -> Result<Option<String>, String> {
     let base_url = provider.base_url.trim_end_matches('/');
     let url = format!("{}/chat/completions", base_url);
@@ -393,7 +433,7 @@ pub async fn send_chat_completion_with_schema(
         sanitized_url_for_log(&url)
     );
 
-    let client = create_client(provider, &api_key)?;
+    let client = create_client(provider, &api_key, timeout)?;
 
     // Build messages vector
     let mut messages = Vec::new();
@@ -803,6 +843,7 @@ pub(crate) async fn send_chat_completion_streaming(
     system_prompt: Option<String>,
     user_content: String,
     thinking: PostProcessThinking,
+    timeout: Duration,
     mut on_text: impl FnMut(&str),
     is_cancelled: impl Fn() -> bool,
 ) -> Result<Option<StreamingOutcome>, String> {
@@ -817,7 +858,7 @@ pub(crate) async fn send_chat_completion_streaming(
         sanitized_url_for_log(&url)
     );
 
-    let client = create_client(provider, &api_key)?;
+    let client = create_streaming_client(provider, &api_key, timeout)?;
 
     let mut messages = Vec::new();
     if let Some(system) = system_prompt {
@@ -849,7 +890,20 @@ pub(crate) async fn send_chat_completion_streaming(
     };
 
     let started = Instant::now();
-    let response = send_with_reasoning_retry(&client, &url, &mut request_body).await?;
+    // Connect + response headers must arrive within the timeout; the retry
+    // inside `send_with_reasoning_retry` shares the same budget so a slow
+    // endpoint can never stall the paste pipeline indefinitely.
+    let response = tokio::time::timeout(
+        timeout,
+        send_with_reasoning_retry(&client, &url, &mut request_body),
+    )
+    .await
+    .map_err(|_| {
+        format!(
+            "request timed out after {:.1}s waiting for the stream to start",
+            timeout.as_secs_f64()
+        )
+    })??;
     let status = response.status();
     if !status.is_success() {
         let error_text = response
@@ -866,6 +920,12 @@ pub(crate) async fn send_chat_completion_streaming(
     let mut parser = SseParser::default();
     let mut accumulator = StreamAccumulator::new(started);
     let mut done = false;
+    // Idle tracking for the phased stream timeouts: the first visible-content
+    // token must arrive within `timeout` of the request start, and once it
+    // has, every following chunk within `timeout` of the previous one. A
+    // productive stream keeps resetting its deadline, but a stalled one can
+    // never hang the paste pipeline.
+    let mut last_chunk_at = started;
 
     loop {
         if is_cancelled() {
@@ -873,12 +933,33 @@ pub(crate) async fn send_chat_completion_streaming(
             return Ok(None);
         }
 
-        let chunk = match tokio::time::timeout(STREAM_CANCEL_POLL_INTERVAL, stream.next()).await {
-            Err(_) => continue,
+        let deadline = if accumulator.first_token.is_some() {
+            last_chunk_at + timeout
+        } else {
+            started + timeout
+        };
+        let wait = deadline
+            .saturating_duration_since(Instant::now())
+            .min(STREAM_CANCEL_POLL_INTERVAL);
+        let chunk = match tokio::time::timeout(wait, stream.next()).await {
+            Err(_) => {
+                if Instant::now() >= deadline {
+                    return Err(if accumulator.first_token.is_some() {
+                        format!("stream stalled: no data for {:.1}s", timeout.as_secs_f64())
+                    } else {
+                        format!(
+                            "request timed out after {:.1}s waiting for the first token",
+                            timeout.as_secs_f64()
+                        )
+                    });
+                }
+                continue;
+            }
             Ok(None) => break,
             Ok(Some(Ok(bytes))) => bytes,
             Ok(Some(Err(e))) => return Err(report_reqwest_error("Streaming response failed", &e)),
         };
+        last_chunk_at = Instant::now();
 
         let chunk = String::from_utf8_lossy(&chunk);
         for payload in parser.push(&chunk) {
@@ -914,6 +995,7 @@ async fn send_anthropic_message(
     api_key: String,
     model: &str,
     prompt: String,
+    timeout: Duration,
 ) -> Result<Option<String>, String> {
     let url = format!("{}/messages", provider.base_url.trim_end_matches('/'));
 
@@ -931,7 +1013,7 @@ async fn send_anthropic_message(
         }],
     };
 
-    let response = create_client(provider, &api_key)?
+    let response = create_client(provider, &api_key, timeout)?
         .post(&url)
         .json(&request_body)
         .send()
@@ -984,7 +1066,9 @@ pub async fn fetch_models(
 
     debug!("Fetching models from: {}", sanitized_url_for_log(&url));
 
-    let client = create_client(provider, &api_key)?;
+    // Model listing is interactive (refresh button); a fixed, generous bound
+    // keeps it from hanging without coupling it to the dictation timeout.
+    let client = create_client(provider, &api_key, Duration::from_secs(20))?;
 
     let response = client
         .get(&url)
@@ -1264,6 +1348,7 @@ mod tests {
             "test-model",
             "raw text".to_string(),
             PostProcessThinking::Off,
+            Duration::from_secs(15),
         )
         .await;
         assert_eq!(result, Ok(Some("ok".to_string())));
@@ -1468,6 +1553,7 @@ mod tests {
             None,
             "raw text".to_string(),
             PostProcessThinking::Default,
+            Duration::from_secs(15),
             |delta| seen.push_str(delta),
             || false,
         )
@@ -1497,6 +1583,7 @@ mod tests {
             None,
             "raw text".to_string(),
             PostProcessThinking::Default,
+            Duration::from_secs(15),
             |delta| seen.push_str(delta),
             || false,
         )
@@ -1523,6 +1610,7 @@ mod tests {
             None,
             "raw text".to_string(),
             PostProcessThinking::Default,
+            Duration::from_secs(15),
             |delta| {
                 let _ = delta;
             },
@@ -1547,6 +1635,7 @@ mod tests {
             None,
             "raw text".to_string(),
             PostProcessThinking::Default,
+            Duration::from_secs(15),
             |delta| seen.push_str(delta),
             || true,
         )
@@ -1568,6 +1657,7 @@ mod tests {
             None,
             "raw text".to_string(),
             PostProcessThinking::Default,
+            Duration::from_secs(15),
             |delta| {
                 let _ = delta;
             },
@@ -1603,6 +1693,7 @@ mod tests {
             "claude-haiku",
             "raw text".to_string(),
             PostProcessThinking::Default,
+            Duration::from_secs(15),
         )
         .await;
         assert_eq!(result, Ok(Some("Cleaned text".to_string())));
@@ -1621,6 +1712,7 @@ mod tests {
             "test-model",
             "raw text".to_string(),
             PostProcessThinking::Default,
+            Duration::from_secs(15),
         )
         .await;
         assert!(result.unwrap_err().contains("truncated"));
@@ -1639,8 +1731,104 @@ mod tests {
             "claude-haiku",
             "raw text".to_string(),
             PostProcessThinking::Default,
+            Duration::from_secs(15),
         )
         .await;
         assert!(result.unwrap_err().contains("truncated"));
+    }
+
+    // ---------------------------------------------------------- timeouts
+
+    /// Accepts one connection, reads the request, then never answers — the
+    /// "LM Studio is not running" / dead-endpoint shape.
+    async fn serve_stalled_endpoint() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 4096];
+            let _ = stream.read(&mut request).await.unwrap();
+            futures_util::future::pending::<()>().await;
+        });
+        format!("http://{address}")
+    }
+
+    #[tokio::test]
+    async fn chat_completion_times_out_against_a_stalled_endpoint() {
+        let base_url = serve_stalled_endpoint().await;
+        let result = send_chat_completion(
+            &provider("custom", &base_url),
+            "key".to_string(),
+            "test-model",
+            "raw text".to_string(),
+            PostProcessThinking::Default,
+            Duration::from_millis(400),
+        )
+        .await;
+        let error = result.unwrap_err();
+        assert!(error.contains("timeout"), "unexpected error: {error}");
+    }
+
+    #[tokio::test]
+    async fn streaming_times_out_waiting_for_headers() {
+        let base_url = serve_stalled_endpoint().await;
+        let result = send_chat_completion_streaming(
+            &provider("custom", &base_url),
+            "key".to_string(),
+            "test-model",
+            None,
+            "raw text".to_string(),
+            PostProcessThinking::Default,
+            Duration::from_millis(400),
+            |delta| {
+                let _ = delta;
+            },
+            || false,
+        )
+        .await;
+        let error = result.unwrap_err();
+        assert!(
+            error.contains("timed out") && error.contains("stream to start"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn streaming_times_out_waiting_for_the_first_token() {
+        // Headers arrive, the stream opens, but no content event ever follows.
+        let base_url = serve_stalled_stream().await;
+        let result = send_chat_completion_streaming(
+            &provider("custom", &base_url),
+            "key".to_string(),
+            "test-model",
+            None,
+            "raw text".to_string(),
+            PostProcessThinking::Default,
+            Duration::from_millis(400),
+            |delta| {
+                let _ = delta;
+            },
+            || false,
+        )
+        .await;
+        let error = result.unwrap_err();
+        assert!(error.contains("first token"), "unexpected error: {error}");
+    }
+
+    /// Sends the SSE response headers, then keeps the connection open without
+    /// ever delivering an event.
+    async fn serve_stalled_stream() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let response =
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: keep-alive\r\n\r\n";
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 4096];
+            let _ = stream.read(&mut request).await.unwrap();
+            stream.write_all(response.as_bytes()).await.unwrap();
+            futures_util::future::pending::<()>().await;
+        });
+        format!("http://{address}")
     }
 }

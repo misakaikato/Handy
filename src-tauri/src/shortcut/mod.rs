@@ -311,6 +311,9 @@ pub fn resume_all_shortcuts(app: &AppHandle) {
         if id == "voice_edit" && !settings.voice_edit_enabled {
             continue;
         }
+        if id == "voice_command" && !settings.voice_command_enabled {
+            continue;
+        }
         if let Err(e) = register_shortcut(app, binding.clone()) {
             debug!("resume_all_shortcuts: could not register '{}': {}", id, e);
         }
@@ -506,6 +509,11 @@ fn register_all_shortcuts_for_implementation(
 
         // Skip the voice-edit shortcut when the feature is disabled
         if id == "voice_edit" && !current_settings.voice_edit_enabled {
+            continue;
+        }
+
+        // Skip the voice-command shortcut when the feature is disabled
+        if id == "voice_command" && !current_settings.voice_command_enabled {
             continue;
         }
 
@@ -978,12 +986,81 @@ pub fn change_voice_edit_prompt_setting(app: AppHandle, prompt: String) -> Resul
 
 #[tauri::command]
 #[specta::specta]
+pub fn change_voice_command_enabled_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.voice_command_enabled = enabled;
+    settings::write_settings(&app, settings.clone());
+
+    // Register or unregister the voice-command shortcut
+    if let Some(binding) = settings.bindings.get("voice_command").cloned() {
+        if enabled {
+            let _ = register_shortcut(&app, binding);
+        } else {
+            let _ = unregister_shortcut(&app, binding);
+        }
+    }
+
+    crate::secure_input::reconcile_fallback(&app);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_voice_command_fallback_llm_setting(
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.voice_command_fallback_llm = enabled;
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_voice_command_confirm_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.voice_command_confirm = enabled;
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+/// Replaces the whole voice-command entry list (the settings UI edits the
+/// list client-side and saves it in one shot).
+#[tauri::command]
+#[specta::specta]
+pub fn update_voice_command_entries(
+    app: AppHandle,
+    entries: Vec<settings::VoiceCommandEntry>,
+) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    // Drop entries with no phrase or no command; they can never match or run.
+    settings.voice_command_entries = entries
+        .into_iter()
+        .filter(|entry| !entry.phrase.trim().is_empty() && !entry.command.trim().is_empty())
+        .collect();
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn change_post_process_thinking_setting(
     app: AppHandle,
     thinking: settings::PostProcessThinking,
 ) -> Result<(), String> {
     let mut settings = settings::get_settings(&app);
     settings.post_process_thinking = thinking;
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_post_process_timeout_secs_setting(app: AppHandle, secs: u64) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    // Clamp to the same range `AppSettings::post_process_timeout` applies.
+    settings.post_process_timeout_secs = secs.clamp(1, 300);
     settings::write_settings(&app, settings);
     Ok(())
 }

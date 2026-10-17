@@ -10,6 +10,7 @@ import type {
   TranscribeAcceleratorSetting,
   ShortcutActivation,
   VadBackend,
+  VoiceCommandEntry,
 } from "@/bindings";
 import { commands } from "@/bindings";
 import { toast } from "sonner";
@@ -160,6 +161,16 @@ const settingUpdaters: {
     commands.changeVoiceEditEnabledSetting(value as boolean),
   voice_edit_prompt: (value) =>
     commands.changeVoiceEditPromptSetting(value as string),
+  post_process_timeout_secs: (value) =>
+    commands.changePostProcessTimeoutSecsSetting(value as number),
+  voice_command_enabled: (value) =>
+    commands.changeVoiceCommandEnabledSetting(value as boolean),
+  voice_command_fallback_llm: (value) =>
+    commands.changeVoiceCommandFallbackLlmSetting(value as boolean),
+  voice_command_confirm: (value) =>
+    commands.changeVoiceCommandConfirmSetting(value as boolean),
+  voice_command_entries: (value) =>
+    commands.updateVoiceCommandEntries(value as VoiceCommandEntry[]),
   word_correction_threshold: (value) =>
     commands.changeWordCorrectionThresholdSetting(value as number),
   paste_delay_ms: (value) =>

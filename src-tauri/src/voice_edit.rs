@@ -12,8 +12,9 @@
 //!    dedicated, user-editable prompt;
 //! 4. the result replaces the selection by pasting over it.
 //!
-//! Failures are silent skips (no selection, no provider configured, LLM
-//! error) so a stray trigger never disturbs the user.
+//! Skips with no selection or no provider configured are silent so a stray
+//! trigger never disturbs the user; a failed LLM call leaves the selection
+//! untouched and surfaces the post-process failure notice.
 
 use crate::settings::{get_settings, APPLE_INTELLIGENCE_PROVIDER_ID};
 use log::{debug, error};
@@ -156,18 +157,32 @@ pub(crate) fn build_voice_edit_prompt(template: &str, selected: &str, instructio
     prompt
 }
 
+/// Result of a voice-edit attempt, distinguishing a real failure (LLM
+/// unreachable, HTTP error, timeout, empty reply) from a deliberate skip
+/// (no selection, no provider configured). Only failures surface a notice.
+#[derive(Debug)]
+pub(crate) enum VoiceEditOutcome {
+    /// The rewritten text, ready to paste over the selection.
+    Edited(String),
+    /// Nothing to do (no selection / provider); stay silent.
+    Skipped,
+    /// The LLM call failed; the caller leaves the selection untouched and
+    /// shows the post-process failure notice.
+    Failed(String),
+}
+
 /// Applies the dictated instruction to the captured selection with the
 /// post-processing LLM, returning the edited text to paste over it.
-pub(crate) async fn apply_voice_edit(app: &AppHandle, instruction: &str) -> Option<String> {
+pub(crate) async fn apply_voice_edit(app: &AppHandle, instruction: &str) -> VoiceEditOutcome {
     let settings = get_settings(app);
     let Some(selection) = take_selection() else {
         debug!("Voice edit: no selection was captured for this session");
-        return None;
+        return VoiceEditOutcome::Skipped;
     };
 
     let Some(provider) = settings.active_post_process_provider().cloned() else {
         debug!("Voice edit skipped: no post-processing provider is selected");
-        return None;
+        return VoiceEditOutcome::Skipped;
     };
     let model = settings
         .post_process_models
@@ -179,11 +194,11 @@ pub(crate) async fn apply_voice_edit(app: &AppHandle, instruction: &str) -> Opti
             "Voice edit skipped: provider '{}' has no model configured",
             provider.id
         );
-        return None;
+        return VoiceEditOutcome::Skipped;
     }
     if provider.id == APPLE_INTELLIGENCE_PROVIDER_ID {
         debug!("Voice edit is not supported for the Apple Intelligence provider");
-        return None;
+        return VoiceEditOutcome::Skipped;
     }
     let api_key = settings
         .post_process_api_keys
@@ -206,6 +221,7 @@ pub(crate) async fn apply_voice_edit(app: &AppHandle, instruction: &str) -> Opti
         &model,
         prompt,
         settings.post_process_thinking,
+        settings.post_process_timeout(),
     )
     .await
     {
@@ -213,18 +229,18 @@ pub(crate) async fn apply_voice_edit(app: &AppHandle, instruction: &str) -> Opti
             let text = crate::actions::clean_llm_output(&content);
             if text.trim().is_empty() {
                 debug!("Voice edit: model returned an empty result");
-                None
+                VoiceEditOutcome::Failed("LLM returned an empty result".to_string())
             } else {
-                Some(text)
+                VoiceEditOutcome::Edited(text)
             }
         }
         Ok(None) => {
             error!("Voice edit: LLM API response has no content");
-            None
+            VoiceEditOutcome::Failed("LLM API response has no content".to_string())
         }
         Err(e) => {
             error!("Voice edit failed: {e}");
-            None
+            VoiceEditOutcome::Failed(e)
         }
     }
 }

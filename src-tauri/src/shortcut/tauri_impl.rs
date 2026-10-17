@@ -29,6 +29,10 @@ pub fn init_shortcuts(app: &AppHandle) {
         if id == "voice_edit" && !user_settings.voice_edit_enabled {
             continue;
         }
+        // Skip the voice-command shortcut when the feature is disabled
+        if id == "voice_command" && !user_settings.voice_command_enabled {
+            continue;
+        }
         let binding = user_settings
             .bindings
             .get(&id)

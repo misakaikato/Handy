@@ -202,6 +202,63 @@ function App() {
     };
   }, [t]);
 
+  // Listen for post-processing failures. The backend already fell back to
+  // pasting the raw transcript (mode "paste") or left the voice-edit
+  // selection untouched (mode "voice_edit"); this is the non-blocking
+  // notice. The reason is in handy.log.
+  useEffect(() => {
+    const unlisten = listen<{ mode: string; reason: string }>(
+      "post-process-failed",
+      (event) => {
+        const isVoiceEdit = event.payload.mode === "voice_edit";
+        toast.warning(
+          isVoiceEdit
+            ? t("errors.postProcessFailedVoiceEditTitle")
+            : t("errors.postProcessFailedTitle"),
+          {
+            description: isVoiceEdit
+              ? t("errors.postProcessFailedVoiceEdit")
+              : t("errors.postProcessFailed"),
+          },
+        );
+      },
+    );
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, [t]);
+
+  // Listen for voice-command results (the confirm window shows its own
+  // notice; this toast covers runs that skip the confirm window and any
+  // case where the main window is visible).
+  useEffect(() => {
+    const unlisten = listen<{
+      status: string;
+      stderr_first_line: string | null;
+      error: string | null;
+    }>("voice-command-result", (event) => {
+      const { status, stderr_first_line: stderr, error } = event.payload;
+      if (status === "success") {
+        toast.success(t("voiceCommand.result.success"));
+      } else if (status === "failed" || status === "spawn_error") {
+        toast.error(t("voiceCommand.result.failed"), {
+          description: stderr ?? error ?? undefined,
+        });
+      } else if (status === "no_match") {
+        toast.info(t("voiceCommand.result.no_match"));
+      } else if (status === "no_command") {
+        toast.info(t("voiceCommand.result.no_command"));
+      } else if (status === "llm_error") {
+        toast.warning(t("voiceCommand.result.llm_error"), {
+          description: error ?? undefined,
+        });
+      }
+    });
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, [t]);
+
   // Listen for model loading failures and show a toast
   useEffect(() => {
     const unlisten = listen<ModelStateEvent>("model-state-changed", (event) => {

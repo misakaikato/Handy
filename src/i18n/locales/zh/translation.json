@@ -241,7 +241,8 @@
         "output": "输出",
         "transcription": "转录",
         "history": "历史",
-        "experimental": "实验性"
+        "experimental": "实验性",
+        "voiceCommand": "语音命令"
       },
       "experimentalToggle": {
         "label": "实验性功能",
@@ -408,6 +409,35 @@
       "cursorContextChars": {
         "title": "光标上下文长度",
         "description": "光标前后各自最多读取的字符数。"
+      },
+      "voiceCommand": {
+        "title": "语音命令",
+        "description": "新增一个快捷键，像普通听写一样录音，但识别结果不粘贴，而是作为 shell 命令执行。命令优先来自下面的短语列表（精确/包含/拼音模糊匹配），否则由后处理模型生成。",
+        "shortcut": {
+          "title": "语音命令快捷键",
+          "description": "按下后开始录制语音命令，与听写共用按住说话/切换开关行为。"
+        },
+        "fallbackLlm": {
+          "title": "让模型生成命令",
+          "description": "当列表中没有条目匹配时，让配置的后处理模型生成一条 shell 命令。模型生成的命令始终需要确认，除非你在下方关闭确认。"
+        },
+        "confirm": {
+          "title": "执行前确认",
+          "description": "执行前弹出小窗口展示命令。回车或点“运行”执行，Esc 或点“取消”取消，15 秒后自动取消。标记为“无需确认”的条目会跳过此窗口。"
+        },
+        "entries": {
+          "title": "命令列表",
+          "description": "口述短语到 shell 命令的映射。按列表顺序尝试精确匹配、包含匹配和无声调拼音模糊匹配。",
+          "empty": "还没有命令。在下方添加一条，例如“打开B站”→ open https://www.bilibili.com",
+          "phraseLabel": "短语",
+          "phrasePlaceholder": "打开B站",
+          "commandLabel": "命令",
+          "commandPlaceholder": "open https://www.bilibili.com",
+          "noConfirm": "无需确认",
+          "add": "添加命令",
+          "save": "保存列表",
+          "delete": "删除条目"
+        }
       }
     },
     "postProcessing": {
@@ -506,6 +536,12 @@
           "save": "保存提示词",
           "reset": "将语音编辑提示词重置为默认值"
         }
+      },
+      "timeout": {
+        "title": "请求超时",
+        "description": "等待后处理模型的最长秒数，超时后直接粘贴原文。适用于普通、流式和语音编辑请求；流式请求在超时内没有产出文字也会中止。",
+        "seconds": "秒",
+        "reset": "重置"
       }
     },
     "history": {
@@ -791,7 +827,11 @@
     "modelLoadFailedUnknown": "未知模型",
     "pasteFailedTitle": "粘贴文本失败",
     "pasteFailed": "无法将文本粘贴到当前活动的应用程序中。",
-    "transcriptionFailedTitle": "转录失败"
+    "transcriptionFailedTitle": "转录失败",
+    "postProcessFailedTitle": "后处理失败",
+    "postProcessFailed": "已粘贴原文。请检查后处理提供商设置，原因见 handy.log。",
+    "postProcessFailedVoiceEditTitle": "语音编辑失败",
+    "postProcessFailedVoiceEdit": "已保留原文选中内容不变。请检查后处理提供商设置，原因见 handy.log。"
   },
   "appLanguage": {
     "title": "应用语言",
@@ -809,7 +849,9 @@
   "overlay": {
     "transcribing": "正在转录...",
     "processing": "处理中...",
-    "loadingModel": "正在加载模型..."
+    "loadingModel": "正在加载模型...",
+    "postProcessFailed": "后处理失败，已粘贴原文",
+    "postProcessFailedVoiceEdit": "语音编辑失败，已保留原文"
   },
   "whatsNew": {
     "title": "Handy v{{version}} 新功能"
@@ -829,5 +871,23 @@
     "learned": "已学习：{{words}}",
     "separator": "、",
     "undo": "撤销"
+  },
+  "voiceCommand": {
+    "confirm": {
+      "title": "运行这条命令？",
+      "sourceLlm": "AI 生成",
+      "sourceEntry": "自定义",
+      "countdown": "{{seconds}} 秒后自动取消",
+      "run": "运行",
+      "cancel": "取消"
+    },
+    "result": {
+      "success": "命令执行成功",
+      "failed": "命令执行失败",
+      "cancelled": "已取消",
+      "no_match": "没有匹配的命令",
+      "no_command": "模型未能生成命令",
+      "llm_error": "命令生成失败"
+    }
   }
 }

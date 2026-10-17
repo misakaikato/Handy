@@ -24,6 +24,10 @@ export default defineConfig(async () => ({
         main: resolve(__dirname, "index.html"),
         overlay: resolve(__dirname, "src/overlay/index.html"),
         autoLearnToast: resolve(__dirname, "src/auto-learn-toast/index.html"),
+        voiceCommandConfirm: resolve(
+          __dirname,
+          "src/voice-command-confirm/index.html",
+        ),
       },
     },
   },

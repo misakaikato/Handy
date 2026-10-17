@@ -1,0 +1,165 @@
+@import "../styles/theme.css";
+
+/* Keep the card geometry in sync with CONFIRM_WIDTH/CONFIRM_HEIGHT in
+   src-tauri/src/voice_command.rs. The card fills the window; the window
+   itself is transparent and borderless. */
+:root {
+  --vc-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --vc-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --vc-surface: color-mix(in srgb, var(--color-background) 98%, transparent);
+  --vc-text: var(--color-text);
+  --vc-dim: var(--color-mid-gray);
+  --vc-accent: var(--color-logo-primary);
+  --vc-border: color-mix(in srgb, var(--color-mid-gray) 22%, transparent);
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.vc-card {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 18px;
+  background: var(--vc-surface);
+  border: 1px solid var(--vc-border);
+  border-radius: 14px;
+  font-family: var(--vc-font);
+  color: var(--vc-text);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.vc-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vc-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.vc-title {
+  font-weight: 600;
+}
+
+.vc-source {
+  font-size: 11px;
+  color: var(--vc-dim);
+  border: 1px solid var(--vc-border);
+  border-radius: 6px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+
+.vc-countdown {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--vc-dim);
+  white-space: nowrap;
+}
+
+.vc-command {
+  display: block;
+  font-family: var(--vc-mono);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: color-mix(in srgb, var(--color-mid-gray) 12%, transparent);
+  border-radius: 8px;
+  padding: 7px 10px;
+}
+
+.vc-actions {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 8px;
+}
+
+.vc-btn {
+  appearance: none;
+  border: 1px solid var(--vc-border);
+  background: transparent;
+  color: var(--vc-text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 7px 14px;
+  border-radius: 9px;
+  white-space: nowrap;
+}
+
+.vc-btn:hover {
+  filter: brightness(1.15);
+}
+
+.vc-btn:active {
+  filter: brightness(0.9);
+}
+
+.vc-btn.primary {
+  background: var(--vc-accent);
+  border-color: transparent;
+}
+
+.vc-result-icon {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 700;
+  color: #fff;
+}
+
+.vc-result-icon.ok {
+  background: #16a34a;
+}
+
+.vc-result-icon.error {
+  background: #dc2626;
+}
+
+.vc-result-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.vc-result-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.vc-result-detail {
+  font-family: var(--vc-mono);
+  font-size: 11px;
+  color: var(--vc-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

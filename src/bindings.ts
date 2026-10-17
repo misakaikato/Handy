@@ -449,6 +449,62 @@ async changeVoiceEditPromptSetting(prompt: string) : Promise<Result<null, string
     else return { status: "error", error: e  as any };
 }
 },
+async changePostProcessTimeoutSecsSetting(secs: number) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_post_process_timeout_secs_setting", { secs }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async changeVoiceCommandEnabledSetting(enabled: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_voice_command_enabled_setting", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async changeVoiceCommandFallbackLlmSetting(enabled: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_voice_command_fallback_llm_setting", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async changeVoiceCommandConfirmSetting(enabled: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_voice_command_confirm_setting", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Replaces the whole voice-command entry list (the settings UI edits the
+ * list client-side and saves it in one shot).
+ */
+async updateVoiceCommandEntries(entries: VoiceCommandEntry[]) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_voice_command_entries", { entries }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Called by the confirm window's 运行/取消 buttons (and Enter/Esc keys).
+ * Returns whether this call resolved a still-pending confirmation.
+ */
+async resolveVoiceCommandConfirmation(id: number, run: boolean) : Promise<Result<boolean, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("resolve_voice_command_confirmation", { id, run }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * Temporarily unregister all bindings while the user is recording a
  * shortcut in the UI. This avoids firing actions while keys are recorded.
@@ -1255,7 +1311,32 @@ voice_edit_enabled?: boolean;
  * Prompt template used for voice edits. Supports the ${selected} and
  * ${instruction} placeholders.
  */
-voice_edit_prompt?: string }
+voice_edit_prompt?: string; 
+/**
+ * Overall timeout applied to every post-processing LLM request
+ * (non-streaming: the whole request; streaming: connect/headers and
+ * the wait for the first token — see `llm_client`). When it fires, the
+ * raw transcript is pasted instead of hanging.
+ */
+post_process_timeout_secs?: number; 
+/**
+ * Enable the voice-command shortcut: dictate a phrase and have it run
+ * as (or mapped to) a shell command instead of being pasted.
+ */
+voice_command_enabled?: boolean; 
+/**
+ * When no user-defined entry matches the dictated phrase, ask the
+ * configured post-processing LLM to generate the command.
+ */
+voice_command_fallback_llm?: boolean; 
+/**
+ * Show a confirmation dialog before executing a voice command.
+ */
+voice_command_confirm?: boolean; 
+/**
+ * User-defined phrase → command mappings, tried before the LLM fallback.
+ */
+voice_command_entries?: VoiceCommandEntry[] }
 export type AudioDevice = { index: string; name: string; is_default: boolean }
 export type AutoSubmitKey = "enter" | "ctrl_enter" | "cmd_enter"
 export type AvailableAccelerators = { transcribe: string[]; gpu_devices: GpuDeviceOption[] }
@@ -1499,6 +1580,25 @@ export type Theme = "system" | "light" | "dark"
 export type TranscribeAcceleratorSetting = "auto" | "cpu" | "gpu"
 export type TypingTool = "auto" | "wtype" | "kwtype" | "dotool" | "ydotool" | "xdotool"
 export type VadBackend = "silero" | "earshot"
+/**
+ * One user-defined voice command: a spoken phrase (matched exactly, as a
+ * substring, or by toneless pinyin) mapped to a shell command.
+ */
+export type VoiceCommandEntry = { id: string; 
+/**
+ * Spoken phrase / keywords that trigger this command (e.g. "打开B站").
+ */
+phrase: string; 
+/**
+ * Shell command to execute (e.g. `open https://www.bilibili.com`).
+ */
+command: string; 
+/**
+ * When set, this entry skips the run-confirmation dialog even while
+ * confirmations are enabled globally. LLM-generated commands can never
+ * set this — only user-authored entries carry it.
+ */
+skip_confirmation?: boolean }
 export type WindowsMicrophonePermissionStatus = { supported: boolean; overall_access: PermissionAccess; device_access: PermissionAccess; app_access: PermissionAccess; desktop_app_access: PermissionAccess }
 /**
  * A parsed import file, ready for preview: normalized, deduplicated words

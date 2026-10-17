@@ -469,3 +469,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* Failure notice replacing the working label (post-processing fell back to
+   the raw transcript): same metrics, warning color. */
+.swork-label.snotice {
+  color: #d97706;
+  font-weight: 600;
+}

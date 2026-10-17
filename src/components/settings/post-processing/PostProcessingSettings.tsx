@@ -22,6 +22,7 @@ import { usePostProcessProviderState } from "../PostProcessingSettingsApi/usePos
 import { ShortcutInput } from "../ShortcutInput";
 import { StreamPostProcess } from "../StreamPostProcess";
 import { ThinkingControl } from "../ThinkingControl";
+import { PostProcessingTimeout } from "../PostProcessingTimeout";
 import { VoiceEditSettings } from "../VoiceEditSettings";
 import { useSettings } from "../../../hooks/useSettings";
 
@@ -485,6 +486,7 @@ export const PostProcessingSettings: React.FC = () => {
       <SettingsGroup title={t("settings.postProcessing.output.groupTitle")}>
         <StreamPostProcess descriptionMode="tooltip" grouped={true} />
         <ThinkingControl descriptionMode="tooltip" grouped={true} />
+        <PostProcessingTimeout descriptionMode="tooltip" grouped={true} />
       </SettingsGroup>
 
       <SettingsGroup title={t("settings.postProcessing.voiceEdit.groupTitle")}>

@@ -48,7 +48,8 @@ anyhow = "1.0.95"
 hound = "3.5.1"
 log = "0.4.25"
 env_filter = "0.1.0"
-tokio = "1.43.0"
+# `process` drives voice-command shell execution (spawn + timed wait).
+tokio = { version = "1.43.0", features = ["process", "rt"] }
 earshot = "1.2.2"
 enigo = "0.6.1"
 # Feedback sounds. No `recording`: microphone capture is handy-recorder's.
