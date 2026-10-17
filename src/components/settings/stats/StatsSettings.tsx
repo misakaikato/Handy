@@ -5,12 +5,14 @@ import { toast } from "sonner";
 import {
   commands,
   events,
+  type DailyStat,
   type LearnedWordEvent,
   type StatsSummary,
 } from "@/bindings";
 import { Button } from "../../ui/Button";
 import { SettingsGroup } from "../../ui/SettingsGroup";
 import { DailyChart } from "./DailyChart";
+import { ActivityHeatmap } from "./ActivityHeatmap";
 
 const RANGES = [1, 7, 30] as const;
 type RangeDays = (typeof RANGES)[number];
@@ -45,6 +47,7 @@ export const StatsSettings: React.FC = () => {
   const { t, i18n } = useTranslation();
   const [range, setRange] = useState<RangeDays>(7);
   const [summaries, setSummaries] = useState<Summaries>({});
+  const [yearDaily, setYearDaily] = useState<DailyStat[] | null>(null);
   const [learnedWords, setLearnedWords] = useState<LearnedWordEvent[] | null>(
     null,
   );
@@ -55,16 +58,18 @@ export const StatsSettings: React.FC = () => {
   const load = useCallback(async () => {
     setLoadError(false);
     try {
-      const [today, week, month, learned] = await Promise.all([
+      const [today, week, month, year, learned] = await Promise.all([
         commands.getDictationStats(1),
         commands.getDictationStats(7),
         commands.getDictationStats(30),
+        commands.getDictationStats(365),
         commands.getRecentLearnedWords(LEARNED_WORDS_LIMIT),
       ]);
       if (
         today.status !== "ok" ||
         week.status !== "ok" ||
         month.status !== "ok" ||
+        year.status !== "ok" ||
         learned.status !== "ok"
       ) {
         throw new Error("stats command failed");
@@ -74,6 +79,7 @@ export const StatsSettings: React.FC = () => {
         7: week.data,
         30: month.data,
       });
+      setYearDaily(year.data.daily);
       setLearnedWords(learned.data);
     } catch (error) {
       console.error("Failed to load stats:", error);
@@ -274,6 +280,16 @@ export const StatsSettings: React.FC = () => {
           </SettingsGroup>
         </>
       )}
+
+      <SettingsGroup title={t("settings.stats.heatmap.title")}>
+        {yearDaily ? (
+          <ActivityHeatmap daily={yearDaily} />
+        ) : (
+          <p className="px-4 py-3 text-sm text-text/50">
+            {t("settings.stats.noData")}
+          </p>
+        )}
+      </SettingsGroup>
 
       <SettingsGroup title={t("settings.stats.learnedWords.title")}>
         <div className="px-4 py-3">

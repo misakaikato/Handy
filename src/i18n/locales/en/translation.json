@@ -375,7 +375,10 @@
         "count_other": "{{count}} words",
         "empty": "No custom words yet. Add one above or import a list.",
         "filterPlaceholder": "Filter words",
-        "filterEmpty": "No words match the filter."
+        "filterEmpty": "No words match the filter.",
+        "sourceHeader": "Source",
+        "sourceLearned": "Auto-learned",
+        "sourceManual": "Manual"
       },
       "autoLearnCustomWords": {
         "title": "Learn Custom Words",
@@ -444,7 +447,23 @@
           "noConfirm": "No confirmation",
           "add": "Add Command",
           "save": "Save List",
-          "delete": "Delete entry"
+          "delete": "Delete entry",
+          "paramsHint": "Parameters: $1 is whatever you dictate after the phrase; $SELECTION is the text selected when the command runs. Example: phrase \"search\", command open \"https://google.com/search?q=$1\"."
+        },
+        "history": {
+          "title": "Recent runs",
+          "description": "The last voice-command executions and their outcomes.",
+          "empty": "No voice commands yet.",
+          "clear": "Clear history",
+          "status": {
+            "success": "Success",
+            "failed": "Failed",
+            "cancelled": "Cancelled",
+            "noMatch": "No match",
+            "noCommand": "Declined",
+            "llmError": "LLM error",
+            "spawnError": "Execution error"
+          }
         }
       }
     },
@@ -792,6 +811,13 @@
         "dictation": "{{count}} dictations",
         "voiceEdit": "{{count}} voice edits",
         "voiceCommand": "{{count}} voice commands"
+      },
+      "heatmap": {
+        "title": "Past year",
+        "empty": "No dictations in the past year.",
+        "tooltip": "{{date}}: {{count}} dictations, {{chars}} characters",
+        "less": "Less",
+        "more": "More"
       }
     }
   },

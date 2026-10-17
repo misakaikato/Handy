@@ -374,7 +374,10 @@
         "count": "共 {{count}} 个词",
         "empty": "还没有自定义词汇，可在上方添加或导入列表。",
         "filterPlaceholder": "筛选词汇",
-        "filterEmpty": "没有符合筛选条件的词汇。"
+        "filterEmpty": "没有符合筛选条件的词汇。",
+        "sourceHeader": "来源",
+        "sourceLearned": "自动学习",
+        "sourceManual": "手动"
       },
       "autoLearnCustomWords": {
         "title": "自动学习自定义词汇",
@@ -443,7 +446,23 @@
           "noConfirm": "无需确认",
           "add": "添加命令",
           "save": "保存列表",
-          "delete": "删除条目"
+          "delete": "删除条目",
+          "paramsHint": "参数：$1 是短语后面你说的话；$SELECTION 是执行时选中的文本。例如：短语\"搜索\"，命令 open \"https://google.com/search?q=$1\"。"
+        },
+        "history": {
+          "title": "最近执行",
+          "description": "最近的语音命令执行记录和结果。",
+          "empty": "还没有执行过语音命令。",
+          "clear": "清空历史",
+          "status": {
+            "success": "成功",
+            "failed": "失败",
+            "cancelled": "已取消",
+            "noMatch": "无匹配",
+            "noCommand": "已拒绝",
+            "llmError": "LLM 错误",
+            "spawnError": "执行错误"
+          }
         }
       }
     },
@@ -791,6 +810,13 @@
         "dictation": "听写 {{count}} 次",
         "voiceEdit": "圈选改写 {{count}} 次",
         "voiceCommand": "语音命令 {{count}} 次"
+      },
+      "heatmap": {
+        "title": "过去一年",
+        "empty": "过去一年还没有听写记录。",
+        "tooltip": "{{date}}：{{count}} 次听写，{{chars}} 字",
+        "less": "少",
+        "more": "多"
       }
     }
   },
