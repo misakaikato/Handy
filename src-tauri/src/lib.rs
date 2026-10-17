@@ -781,6 +781,8 @@ fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::transcription::get_model_load_status,
             commands::transcription::unload_model_manually,
             commands::history::get_history_entries,
+            commands::history::get_voice_command_history,
+            commands::history::clear_voice_command_history,
             commands::history::toggle_history_entry_saved,
             commands::history::get_audio_file_path,
             commands::history::delete_history_entry,

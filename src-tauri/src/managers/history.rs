@@ -61,6 +61,16 @@ static MIGRATIONS: &[M] = &[
     // selected text), voice command (speech run as a shell command). Rows
     // from before the column existed are plain dictations.
     M::up("ALTER TABLE dictation_metrics ADD COLUMN kind TEXT NOT NULL DEFAULT 'dictation';"),
+    // Voice-command execution history: one row per pipeline run, including
+    // declines and errors, so "why didn't that run" is answerable later.
+    M::up("CREATE TABLE IF NOT EXISTS voice_command_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp INTEGER NOT NULL,
+            transcript TEXT NOT NULL,
+            command TEXT,
+            status TEXT NOT NULL,
+            exit_code INTEGER
+        );"),
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -93,6 +103,21 @@ pub struct HistoryEntry {
     pub post_processed_text: Option<String>,
     pub post_process_prompt: Option<String>,
     pub post_process_requested: bool,
+}
+
+/// One voice-command run, for the execution history in settings.
+#[derive(Clone, Debug, Serialize, Type)]
+pub struct VoiceCommandHistoryRow {
+    pub id: i64,
+    /// Unix timestamp (seconds) of the run.
+    pub timestamp: i64,
+    /// What was dictated (redacted in logs, stored verbatim here).
+    pub transcript: String,
+    /// The command that ran (or was about to), when one existed.
+    pub command: Option<String>,
+    /// success | failed | cancelled | no_match | no_command | llm_error | spawn_error
+    pub status: String,
+    pub exit_code: Option<i32>,
 }
 
 pub struct HistoryManager {
@@ -237,6 +262,19 @@ impl HistoryManager {
             post_processed_text: row.get("post_processed_text")?,
             post_process_prompt: row.get("post_process_prompt")?,
             post_process_requested: row.get("post_process_requested")?,
+        })
+    }
+
+    fn map_voice_command_history_row(
+        row: &rusqlite::Row<'_>,
+    ) -> rusqlite::Result<VoiceCommandHistoryRow> {
+        Ok(VoiceCommandHistoryRow {
+            id: row.get("id")?,
+            timestamp: row.get("timestamp")?,
+            transcript: row.get("transcript")?,
+            command: row.get("command")?,
+            status: row.get("status")?,
+            exit_code: row.get("exit_code")?,
         })
     }
 
@@ -688,6 +726,68 @@ impl HistoryManager {
         Ok(())
     }
 
+    /// The distinct words ever learned from corrections and not undone —
+    /// the "source" marker for the custom-word table.
+    pub fn get_learned_word_set(&self) -> Result<Vec<String>> {
+        let conn = self.get_connection()?;
+        let mut stmt = conn
+            .prepare("SELECT DISTINCT word FROM learned_words WHERE undone = 0 ORDER BY id DESC")?;
+        let rows = stmt.query_map([], |row| row.get("word"))?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Persists one voice-command run (including declines and errors).
+    pub fn record_voice_command_history(
+        &self,
+        transcript: &str,
+        status: &str,
+        command: Option<&str>,
+        exit_code: Option<i32>,
+    ) -> Result<()> {
+        let conn = self.get_connection()?;
+        conn.execute(
+            "INSERT INTO voice_command_history (timestamp, transcript, command, status, exit_code)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                Utc::now().timestamp(),
+                transcript,
+                command,
+                status,
+                exit_code
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The most recent voice-command runs, newest first.
+    pub fn get_voice_command_history(&self, limit: usize) -> Result<Vec<VoiceCommandHistoryRow>> {
+        let conn = self.get_connection()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, timestamp, transcript, command, status, exit_code
+             FROM voice_command_history
+             ORDER BY id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |row| {
+            Ok(VoiceCommandHistoryRow {
+                id: row.get("id")?,
+                timestamp: row.get("timestamp")?,
+                transcript: row.get("transcript")?,
+                command: row.get("command")?,
+                status: row.get("status")?,
+                exit_code: row.get("exit_code")?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Deletes every voice-command history row.
+    pub fn clear_voice_command_history(&self) -> Result<()> {
+        let conn = self.get_connection()?;
+        conn.execute("DELETE FROM voice_command_history", [])?;
+        Ok(())
+    }
+
     /// Metrics recorded at or after `since_ts` (unix seconds), any order.
     pub fn get_metrics_since(&self, since_ts: i64) -> Result<Vec<DictationMetric>> {
         let conn = self.get_connection()?;
@@ -931,6 +1031,38 @@ mod tests {
         assert_eq!(metrics[1].kind, crate::stats::DictationKind::Dictation);
         // Explicit kinds round-trip through the string column.
         assert_eq!(metrics[2].kind, crate::stats::DictationKind::VoiceCommand);
+
+        // Voice-command history: rows persist newest-first and clear.
+        conn.execute(
+            "INSERT INTO voice_command_history (timestamp, transcript, command, status, exit_code)
+             VALUES (2000, '搜索 深度学习', 'open \"?q=深度学习\"', 'success', 0)",
+            [],
+        )
+        .expect("insert voice-command history");
+        conn.execute(
+            "INSERT INTO voice_command_history (timestamp, transcript, command, status, exit_code)
+             VALUES (2001, '不认识的话', NULL, 'no_match', NULL)",
+            [],
+        )
+        .expect("insert declined run");
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, timestamp, transcript, command, status, exit_code
+                 FROM voice_command_history ORDER BY id DESC",
+            )
+            .expect("prepare history select");
+        let history = stmt
+            .query_map([], HistoryManager::map_voice_command_history_row)
+            .expect("query history")
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .expect("collect history");
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].transcript, "不认识的话");
+        assert_eq!(history[0].command, None);
+        assert_eq!(history[1].status, "success");
+        assert_eq!(history[1].exit_code, Some(0));
+        conn.execute("DELETE FROM voice_command_history", [])
+            .expect("clear history");
 
         // Learned-words table: rows persist and undo marks them.
         conn.execute(

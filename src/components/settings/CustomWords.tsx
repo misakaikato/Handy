@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -59,9 +59,26 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
     const [importPreview, setImportPreview] =
       useState<ImportPreviewState | null>(null);
     const [importBusy, setImportBusy] = useState(false);
+    const [learnedWords, setLearnedWords] = useState<Set<string>>(new Set());
     const customWords = getSetting("custom_words") || [];
     const normalizedWord = normalizeCustomWord(newWord);
     const wordsDisabled = isUpdating("custom_words");
+
+    // The learned-words table is the source of truth for which entries were
+    // auto-learned (a word is "learned" exactly when it has a non-undone
+    // row); refresh whenever the word list changes shape.
+    useEffect(() => {
+      commands
+        .getLearnedWordSet()
+        .then((result) => {
+          if (result.status === "ok") {
+            setLearnedWords(new Set(result.data));
+          }
+        })
+        .catch((error) =>
+          console.error("Failed to load learned words:", error),
+        );
+    }, [customWords.length]);
 
     const handleAddWord = () => {
       if (normalizedWord && normalizedWord.length <= MAX_WORD_LENGTH) {
@@ -393,6 +410,9 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
                     <th className="text-start font-medium py-2 pr-4">
                       {t("settings.advanced.customWords.wordHeader")}
                     </th>
+                    <th className="text-start font-medium py-2 pr-4 w-20">
+                      {t("settings.advanced.customWords.sourceHeader")}
+                    </th>
                     <th className="w-10 px-2" aria-label="actions" />
                   </tr>
                 </thead>
@@ -400,7 +420,7 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
                   {visibleWords.length === 0 && (
                     <tr>
                       <td
-                        colSpan={3}
+                        colSpan={4}
                         className="px-4 py-3 text-sm text-text/50"
                       >
                         {t("settings.advanced.customWords.filterEmpty")}
@@ -448,6 +468,19 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
                               {word}
                             </button>
                           )}
+                        </td>
+                        <td className="py-1 pr-4 align-middle">
+                          <span
+                            className={`text-xs ${
+                              learnedWords.has(word)
+                                ? "text-logo-primary"
+                                : "text-mid-gray"
+                            }`}
+                          >
+                            {learnedWords.has(word)
+                              ? t("settings.advanced.customWords.sourceLearned")
+                              : t("settings.advanced.customWords.sourceManual")}
+                          </span>
                         </td>
                         <td className="px-2 py-1 text-center align-middle">
                           <Button

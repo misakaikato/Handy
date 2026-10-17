@@ -39,6 +39,18 @@ pub async fn get_recent_learned_words(
         .map_err(|e| e.to_string())
 }
 
+/// Every word ever auto-learned and not undone — the "learned" source
+/// marker for the custom-word table.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_learned_word_set(
+    history_manager: State<'_, Arc<HistoryManager>>,
+) -> Result<Vec<String>, String> {
+    history_manager
+        .get_learned_word_set()
+        .map_err(|e| e.to_string())
+}
+
 /// Writes every recorded metric row to `path` as CSV (the frontend picks the
 /// path with a save dialog). Returns the number of exported rows.
 #[tauri::command]
