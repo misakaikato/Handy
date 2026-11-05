@@ -27,7 +27,7 @@ use policy::{batch_decode, live_decode, BatchDecode, ModelTraits};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -125,8 +125,8 @@ type StreamFinalizeReply = Result<Option<RunOutcome>, EngineError>;
 /// directly, so a frame with no stream pending costs a single relaxed atomic
 /// load — no Tauri state lookup, no mutex lock.
 pub struct StreamRouter {
-    /// The active streaming worker's route, present from `start_stream`
-    /// until `finalize_live`/`cancel_stream`.
+    /// The current recording's streaming worker's route, present from
+    /// `start_stream` until `detach_live`/`cancel_stream`.
     route: Mutex<Option<Route>>,
     /// True while a stream is pending or active (channel is open). The audio
     /// callback checks this first to avoid the mutex lock when no stream runs.
@@ -136,9 +136,65 @@ pub struct StreamRouter {
 /// One streaming worker's command channel.
 struct Route {
     tx: mpsc::Sender<StreamCmd>,
-    /// Set by `cancel_stream`, so the worker drops audio still queued ahead
+    /// Set on cancel or abandon, so the worker drops audio still queued ahead
     /// of the `Cancel` instead of decoding it.
     cancelled: Arc<AtomicBool>,
+    worker_id: u64,
+    /// Whether this decode's preview text may reach the overlay. Cleared once
+    /// its recording stops, when the overlay may belong to the next one.
+    preview_open: Arc<AtomicBool>,
+}
+
+/// A streaming worker's end of a freshly opened [`Route`].
+struct OpenedRoute {
+    rx: mpsc::Receiver<StreamCmd>,
+    cancelled: Arc<AtomicBool>,
+    preview_open: Arc<AtomicBool>,
+}
+
+/// The live decode of a recording that has stopped. It can be finalized once;
+/// dropping it unfinalized abandons the decode.
+pub struct LiveDecodeHandle {
+    route: Option<Route>,
+}
+
+impl LiveDecodeHandle {
+    /// Flush the live decode (a stream, or chunks decoded while recording)
+    /// and return what it produced. `recorded_samples` is the length of the
+    /// whole recording: a chunked decode that saw less reports no result.
+    ///
+    /// `Ok(None)` means no usable live result exists and the caller should
+    /// fall back to batch transcription. `Err` means the transcription was
+    /// cancelled. There is no timeout here: waiting behind a model load is a
+    /// queue position, not a failure (#1841), and the engine bounds the
+    /// finalize itself by the audio it still has to decode.
+    fn finalize_live(mut self, recorded_samples: usize) -> Result<Option<RunOutcome>> {
+        let Some(route) = self.route.take() else {
+            return Ok(None);
+        };
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let finalize = StreamCmd::Finalize {
+            reply: reply_tx,
+            samples: recorded_samples,
+        };
+        if route.tx.send(finalize).is_err() {
+            return Ok(None);
+        }
+        match reply_rx.recv() {
+            Ok(Ok(outcome)) => Ok(outcome),
+            Ok(Err(e)) => Err(e.into()),
+            Err(_) => Ok(None),
+        }
+    }
+}
+
+impl Drop for LiveDecodeHandle {
+    fn drop(&mut self) {
+        if let Some(route) = self.route.take() {
+            route.cancelled.store(true, Ordering::Release);
+            let _ = route.tx.send(StreamCmd::Cancel);
+        }
+    }
 }
 
 impl StreamRouter {
@@ -149,18 +205,25 @@ impl StreamRouter {
         }
     }
 
-    /// Open a fresh command channel for a new streaming session, returning the
-    /// receiver the worker should drain and its cancel flag. Caller must
-    /// ensure no prior channel is still open.
-    fn open(&self) -> (mpsc::Receiver<StreamCmd>, Arc<AtomicBool>) {
+    /// Open a fresh command channel for a new streaming session, returning
+    /// the worker's end of it. Caller must ensure no prior channel is still
+    /// open.
+    fn open(&self, worker_id: u64) -> OpenedRoute {
         let (tx, rx) = mpsc::channel::<StreamCmd>();
         let cancelled = Arc::new(AtomicBool::new(false));
+        let preview_open = Arc::new(AtomicBool::new(true));
         *self.route.lock().unwrap() = Some(Route {
             tx,
             cancelled: Arc::clone(&cancelled),
+            worker_id,
+            preview_open: Arc::clone(&preview_open),
         });
         self.open.store(true, Ordering::Relaxed);
-        (rx, cancelled)
+        OpenedRoute {
+            rx,
+            cancelled,
+            preview_open,
+        }
     }
 
     /// Take the route out (closing the channel to new feeds), so the caller
@@ -170,11 +233,16 @@ impl StreamRouter {
         self.route.lock().unwrap().take()
     }
 
-    /// Drop the channel and mark closed without sending a final command (used
-    /// when the worker exits without a finalize/cancel handshake).
-    fn clear(&self) {
-        self.open.store(false, Ordering::Relaxed);
-        *self.route.lock().unwrap() = None;
+    /// Drop `worker_id`'s channel and mark closed without sending a final
+    /// command (used when the worker exits without a finalize/cancel
+    /// handshake). A worker queued behind an older one may get here after its
+    /// recording stopped, when the route belongs to the next recording.
+    fn clear_for(&self, worker_id: u64) {
+        let mut route = self.route.lock().unwrap();
+        if route.as_ref().is_some_and(|r| r.worker_id == worker_id) {
+            self.open.store(false, Ordering::Relaxed);
+            *route = None;
+        }
     }
 
     /// Forward a 16 kHz frame to the active streaming worker. Cheap no-op (a
@@ -219,8 +287,8 @@ impl Drop for LoadingGuard {
 
 /// RAII guard that clears the streaming worker flags on any worker exit -
 /// normal return, early return, or a panic that unwinds the detached worker
-/// thread. Tokens prevent an older worker from clearing a newer worker's
-/// state if a start/finalize race ever slips through.
+/// thread. Tokens prevent an older worker, still finishing its recording's
+/// decode, from clearing the newest worker's state.
 struct StreamWorkerGuard {
     worker_id: u64,
     active_stream_worker: Arc<AtomicU64>,
@@ -263,15 +331,20 @@ pub struct TranscriptionManager {
     /// the worker once the stream begins). Used for overlay/UI decisions.
     stream_active: Arc<AtomicBool>,
     /// Streaming uses three independent flags: router open = frames should
-    /// route, worker active = no second worker may start, stream active = UI
+    /// route, newest worker = may change `stream_active`, stream active = UI
     /// should show a live session.
     ///
     /// Monotonic id source for stream workers; zero means "no worker".
     next_stream_worker_id: Arc<AtomicU64>,
-    /// Nonzero while a stream worker exists, even if it has not leased the engine
-    /// yet. This prevents a second worker from starting after finalize/cancel
-    /// closes the router but before the first worker has fully exited.
+    /// The newest stream worker while it exists, even if it is still queued
+    /// behind an older one. Zero once it has exited.
     active_stream_worker: Arc<AtomicU64>,
+    /// The newest stream worker's thread. The engine has one active stream, so
+    /// each worker waits for this one to end before it begins.
+    last_stream_worker: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
+    /// Dictation pipelines in flight, from their recording's stop until their
+    /// output is done. Each one still needs the model.
+    pipeline_refs: Arc<AtomicUsize>,
     /// True while a background job is queued or running. It holds the model,
     /// so one transcript is never written by two models.
     job_active: Arc<AtomicBool>,
@@ -297,6 +370,8 @@ impl TranscriptionManager {
             stream_active: Arc::new(AtomicBool::new(false)),
             next_stream_worker_id: Arc::new(AtomicU64::new(1)),
             active_stream_worker: Arc::new(AtomicU64::new(0)),
+            last_stream_worker: Arc::new(Mutex::new(None)),
+            pipeline_refs: Arc::new(AtomicUsize::new(0)),
             job_active: Arc::new(AtomicBool::new(false)),
             language_detector: Arc::new(LanguageDetector::default()),
         };
@@ -326,12 +401,13 @@ impl TranscriptionManager {
                         continue;
                     }
 
-                    // While recording or transcribing a file, keep the idle
-                    // timer fresh so the model is never unloaded mid-session.
-                    let is_recording = app_handle_cloned
-                        .try_state::<Arc<AudioRecordingManager>>()
-                        .is_some_and(|a| a.is_recording());
-                    if is_recording || manager_cloned.job_active() {
+                    // While recording, processing a dictation or transcribing
+                    // a file, keep the idle timer fresh so the model is never
+                    // unloaded mid-session.
+                    if manager_cloned.is_recording()
+                        || manager_cloned.pipeline_retained()
+                        || manager_cloned.job_active()
+                    {
                         manager_cloned.touch_activity();
                         continue;
                     }
@@ -503,8 +579,9 @@ impl TranscriptionManager {
     /// thread, including the event loop.
     pub fn maybe_unload_immediately(&self, context: &str) {
         // A file job keeps the model for its remaining chunks; it unloads
-        // the model itself when it ends.
-        if self.job_active() {
+        // the model itself when it ends. A recording or a dictation still in
+        // flight needs it too; the last of them to end comes back here.
+        if self.job_active() || self.pipeline_retained() || self.is_recording() {
             return;
         }
         let settings = get_settings(&self.app_handle);
@@ -772,6 +849,26 @@ impl TranscriptionManager {
         self.job_active.store(active, Ordering::Release);
     }
 
+    /// A dictation needs the model from now until
+    /// [`release_for_pipeline`](Self::release_for_pipeline).
+    pub fn retain_for_pipeline(&self) {
+        self.pipeline_refs.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub fn release_for_pipeline(&self) {
+        self.pipeline_refs.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    fn pipeline_retained(&self) -> bool {
+        self.pipeline_refs.load(Ordering::Acquire) > 0
+    }
+
+    fn is_recording(&self) -> bool {
+        self.app_handle
+            .try_state::<Arc<AudioRecordingManager>>()
+            .is_some_and(|a| a.is_recording())
+    }
+
     /// Refuses a model switch, unload or delete while a file job holds the
     /// model.
     pub fn ensure_model_unlocked(&self) -> std::result::Result<(), String> {
@@ -798,43 +895,63 @@ impl TranscriptionManager {
     /// as [`StreamTextEvent`], or cut into long-form chunks decoded as the
     /// recording goes; [`policy::live_decode`] picks which.
     ///
-    /// Non-blocking: spawns a worker that waits for any in-progress model load,
-    /// then begins the live decode the loaded model calls for. With none, the
-    /// worker idles until finalize/cancel and reports `None` so the caller
-    /// falls back to batch transcription. Frames sent before the decode begins
-    /// queue on the channel and are not lost.
+    /// Non-blocking: spawns a worker that waits for the previous recording's
+    /// worker to end and for any in-progress model load, then begins the live
+    /// decode the loaded model calls for. With none, the worker idles until
+    /// finalize/cancel and reports `None` so the caller falls back to batch
+    /// transcription. Frames sent before the decode begins queue on the
+    /// channel and are not lost.
     pub fn start_stream(&self) {
-        if self.router.is_open() || self.active_stream_worker.load(Ordering::Acquire) != 0 {
-            warn!("start_stream called while a stream worker is already active");
+        if self.router.is_open() {
+            warn!("start_stream called while a recording's route is still open");
             return;
         }
         let worker_id = self.next_stream_worker_id.fetch_add(1, Ordering::Relaxed);
-        if self
-            .active_stream_worker
-            .compare_exchange(0, worker_id, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            warn!("start_stream lost a race with another stream worker");
-            return;
-        }
-        let (rx, cancelled) = self.router.open();
+        self.active_stream_worker
+            .store(worker_id, Ordering::Release);
+        let route = self.router.open(worker_id);
         self.stream_active.store(false, Ordering::Release);
 
         let manager = self.clone();
-        thread::spawn(move || manager.run_stream_worker(rx, cancelled, worker_id));
+        let mut last_worker = self.last_stream_worker.lock().unwrap();
+        let previous = last_worker.take();
+        *last_worker = Some(thread::spawn(move || {
+            if let Some(previous) = previous {
+                if previous.join().is_err() {
+                    warn!("The previous stream worker panicked");
+                }
+            }
+            manager.run_stream_worker(route, worker_id);
+        }));
     }
 
-    fn run_stream_worker(
-        &self,
-        rx: mpsc::Receiver<StreamCmd>,
-        cancelled: Arc<AtomicBool>,
-        worker_id: u64,
-    ) {
+    fn run_stream_worker(&self, route: OpenedRoute, worker_id: u64) {
+        let OpenedRoute {
+            rx,
+            cancelled,
+            preview_open,
+        } = route;
         let _worker = StreamWorkerGuard {
             worker_id,
             active_stream_worker: Arc::clone(&self.active_stream_worker),
             stream_active: Arc::clone(&self.stream_active),
         };
+
+        // Its recording may have ended, or been dropped, while this worker
+        // queued behind the previous one.
+        if cancelled.load(Ordering::Acquire) {
+            debug!("Stream worker {worker_id} was cancelled before it began");
+            return;
+        }
+        let queued = match rx.try_recv() {
+            Ok(cmd) => Some(cmd),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                debug!("Stream worker {worker_id}'s channel closed before it began");
+                return;
+            }
+        };
+        let commands = queued.into_iter().chain(rx);
 
         // Wait for any in-progress model load to finish (start_stream races the
         // background load kicked off when recording starts).
@@ -855,8 +972,8 @@ impl TranscriptionManager {
                  streaming is unavailable, using batch transcription",
                 model_id
             );
-            self.router.clear();
-            drain_until_finalize(rx);
+            self.router.clear_for(worker_id);
+            drain_until_finalize(commands);
             return;
         };
         let caps = &info.capabilities;
@@ -874,15 +991,17 @@ impl TranscriptionManager {
             ModelTraits::of(&info),
             get_settings(&self.app_handle).long_form_chunking,
         );
-        let Some(mut session) = LiveSession::begin(self, mode, &info, &model_id) else {
+        let Some(mut session) =
+            LiveSession::begin(self, mode, &info, &model_id, worker_id, preview_open)
+        else {
             // Nothing to decode live: the recording is transcribed in batch.
-            self.router.clear();
-            drain_until_finalize(rx);
+            self.router.clear_for(worker_id);
+            drain_until_finalize(commands);
             return;
         };
         self.touch_activity();
 
-        while let Ok(cmd) = rx.recv() {
+        for cmd in commands {
             match cmd {
                 StreamCmd::Feed(pcm) => {
                     // Audio queued ahead of a cancel is dropped, not decoded.
@@ -905,38 +1024,20 @@ impl TranscriptionManager {
         // worker's flags.
     }
 
-    /// Flush the live decode (a stream, or chunks decoded while recording)
-    /// and return what it produced. `recorded_samples` is the length of the
-    /// whole recording: a chunked decode that saw less reports no result.
-    ///
-    /// `Ok(None)` means no usable live result exists and the caller should
-    /// fall back to batch transcription. `Err` means the transcription was
-    /// cancelled. There is no timeout here: waiting behind a model load is a
-    /// queue position, not a failure (#1841), and the engine bounds the
-    /// finalize itself by the audio it still has to decode.
-    fn finalize_live(&self, recorded_samples: usize) -> Result<Option<RunOutcome>> {
-        let Some(route) = self.router.take() else {
-            return Ok(None);
-        };
-        let (reply_tx, reply_rx) = mpsc::channel();
-        let finalize = StreamCmd::Finalize {
-            reply: reply_tx,
-            samples: recorded_samples,
-        };
-        if route.tx.send(finalize).is_err() {
-            return Ok(None);
-        }
-        match reply_rx.recv() {
-            Ok(Ok(outcome)) => Ok(outcome),
-            Ok(Err(e)) => Err(e.into()),
-            Err(_) => Ok(None),
-        }
+    /// Separates the stopped recording's live decode from the route, so the
+    /// next recording can open its own. Its preview stops here.
+    pub fn detach_live(&self) -> Option<LiveDecodeHandle> {
+        let route = self.router.take()?;
+        route.preview_open.store(false, Ordering::Release);
+        Some(LiveDecodeHandle { route: Some(route) })
     }
 
-    /// Abandon any live decode without producing text (e.g. on cancel). A
-    /// chunk already decoding finishes; audio queued behind it is dropped.
+    /// Abandon the current recording's live decode without producing text
+    /// (e.g. on cancel). A chunk already decoding finishes; audio queued behind
+    /// it is dropped. Decodes already detached are not touched.
     pub fn cancel_stream(&self) {
         if let Some(route) = self.router.take() {
+            route.preview_open.store(false, Ordering::Release);
             route.cancelled.store(true, Ordering::Release);
             let _ = route.tx.send(StreamCmd::Cancel);
         }
@@ -968,9 +1069,16 @@ impl TranscriptionManager {
 
     /// Transcribe a finished recording: what its live decode produced, or a
     /// batch run of the whole recording when there is no live result.
-    pub fn transcribe_recording(&self, samples: Vec<f32>) -> Result<Transcription> {
+    pub fn transcribe_recording(
+        &self,
+        samples: Vec<f32>,
+        live: Option<LiveDecodeHandle>,
+    ) -> Result<Transcription> {
         let started = Instant::now();
-        let live = self.finalize_live(samples.len())?;
+        let live = match live {
+            Some(live) => live.finalize_live(samples.len())?,
+            None => None,
+        };
         self.complete(started, samples, live)
     }
 
@@ -1807,8 +1915,8 @@ fn cpp_translation_task(
 /// finalizes or cancels. Used when streaming can't actually run (model not
 /// loaded / not streaming-capable) so the finalize handshake still completes
 /// and the caller falls back to batch transcription.
-fn drain_until_finalize(rx: mpsc::Receiver<StreamCmd>) {
-    while let Ok(cmd) = rx.recv() {
+fn drain_until_finalize(commands: impl Iterator<Item = StreamCmd>) {
+    for cmd in commands {
         match cmd {
             StreamCmd::Feed(_) => {}
             StreamCmd::Finalize { reply, .. } => {
@@ -1983,6 +2091,88 @@ pub fn get_available_accelerators(tm: &TranscriptionManager) -> AvailableAcceler
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clear_for_leaves_another_workers_route_open() {
+        let router = StreamRouter::new();
+        let route = router.open(2);
+
+        router.clear_for(1);
+
+        assert!(router.is_open(), "worker 1 must not close worker 2's route");
+        router.feed(&[0.5]);
+        assert!(
+            matches!(route.rx.try_recv(), Ok(StreamCmd::Feed(_))),
+            "worker 2 still receives frames"
+        );
+
+        router.clear_for(2);
+        assert!(!router.is_open());
+        router.feed(&[0.5]);
+        assert!(matches!(
+            route.rx.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
+    }
+
+    /// A worker that outlives its recording's route doesn't close the next
+    /// recording's route (it exits holding the older id).
+    #[test]
+    fn clear_for_after_the_route_was_detached_is_a_no_op() {
+        let router = StreamRouter::new();
+        let old = router.open(1);
+        let detached = router.take();
+        let new = router.open(2);
+
+        router.clear_for(1);
+
+        assert!(router.is_open());
+        router.feed(&[0.5]);
+        assert!(matches!(new.rx.try_recv(), Ok(StreamCmd::Feed(_))));
+        assert!(
+            matches!(old.rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "a detached route stays connected and gets no new frames"
+        );
+        drop(detached);
+    }
+
+    #[test]
+    fn dropping_an_unfinished_live_decode_cancels_its_worker() {
+        let router = StreamRouter::new();
+        let route = router.open(1);
+        let handle = LiveDecodeHandle {
+            route: router.take(),
+        };
+        let OpenedRoute { rx, cancelled, .. } = route;
+        let (exited_tx, exited_rx) = mpsc::channel();
+        thread::spawn(move || {
+            drain_until_finalize(rx.into_iter());
+            let _ = exited_tx.send(());
+        });
+
+        drop(handle);
+
+        assert!(cancelled.load(Ordering::Acquire));
+        exited_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the worker must exit");
+    }
+
+    #[test]
+    fn finalizing_a_live_decode_does_not_mark_it_cancelled() {
+        let router = StreamRouter::new();
+        let route = router.open(1);
+        let handle = LiveDecodeHandle {
+            route: router.take(),
+        };
+        let OpenedRoute { rx, cancelled, .. } = route;
+        thread::spawn(move || drain_until_finalize(rx.into_iter()));
+
+        // The draining worker has no live result to report.
+        assert!(matches!(handle.finalize_live(16_000), Ok(None)));
+
+        assert!(!cancelled.load(Ordering::Acquire));
+    }
 
     fn languages(codes: &[&str]) -> Vec<String> {
         codes.iter().map(|code| (*code).to_string()).collect()

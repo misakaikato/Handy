@@ -1,5 +1,6 @@
 use crate::actions::ACTION_MAP;
 use crate::managers::audio::AudioRecordingManager;
+use crate::output_order;
 use crate::settings::ShortcutActivation;
 use log::{debug, error, warn};
 use serde::{Deserialize, Serialize};
@@ -63,17 +64,17 @@ struct PendingRelease {
     hold_threshold: Duration,
 }
 
-/// A press that arrived while the pipeline was still busy processing the
-/// previous transcription. Toggle-style triggers (SIGUSR2, CLI flags, some
+/// A press that arrived while its binding couldn't start recording (see
+/// [`CoordinatorState::busy_for`]). Toggle-style triggers (SIGUSR2, CLI flags, some
 /// pedal setups) flip state on every edge, so dropping a busy press desyncs
 /// the parity: the next edge starts a recording nobody will ever stop.
 struct PendingPress {
     binding_id: String,
     hotkey_string: String,
-    /// The real key-down time, so a hold that straddles the drain is still
+    /// The real key-down time, so a hold that straddles the start is still
     /// measured from when the user pressed, not from when recording began.
     pressed_at: Instant,
-    /// The recording will start locked on when the pipeline drains: set from
+    /// The recording will start locked on once the press can start: set from
     /// the start for toggle, and for hold-or-toggle once the key came back up
     /// within the threshold (a tap). An unlocked pending press is a key we
     /// believe is still held.
@@ -90,7 +91,7 @@ impl PendingPress {
     }
 }
 
-/// What kind of press is already waiting for the pipeline to drain.
+/// What kind of press is already waiting to start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Remembered {
     /// The key is still down as far as we know.
@@ -108,14 +109,14 @@ struct Hold {
     locked: bool,
 }
 
-/// What to do with an input that arrives while the pipeline is busy
-/// (`Stage::Processing`). `remembered` is the press for the same binding
-/// already waiting for the pipeline to drain, if any.
+/// What to do with an input for a binding that can't start recording now (see
+/// [`CoordinatorState::busy_for`]). `remembered` is the press for the same
+/// binding already waiting to start, if any.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BusyAction {
     /// Ignore the input entirely.
     Ignore,
-    /// Remember the press; start recording when the pipeline finishes.
+    /// Remember the press; start recording once the binding can.
     Remember,
     /// This press cancels a previously remembered press: two presses during
     /// one busy window net to no-op, exactly as a press stops a locked
@@ -136,7 +137,7 @@ fn classify_busy_input(
         // Toggle mode ignores releases.
         (Toggle, false, _) => BusyAction::Ignore,
         // Hold modes: a press while busy means the user is holding the key —
-        // start as soon as the pipeline drains. A press on a queued tap stops
+        // start as soon as the binding can. A press on a queued tap stops
         // it (parity); a press while the key is already down is a repeat.
         (PushToTalk | HoldOrToggle, true, None) => BusyAction::Remember,
         (PushToTalk | HoldOrToggle, true, Some(Remembered::Locked)) => BusyAction::Forget,
@@ -148,12 +149,21 @@ fn classify_busy_input(
     }
 }
 
-/// Pipeline lifecycle.
+/// Microphone lifecycle. Pipelines outlive it; `CoordinatorState::in_flight`
+/// counts those.
 #[derive(Debug, PartialEq, Eq)]
 enum Stage {
     Idle,
     Recording(String), // binding_id
-    Processing,
+    /// Stop was issued and the microphone is not released yet.
+    Stopping,
+}
+
+/// Voice edit reads the selection when it starts and pastes over it at the
+/// end, and voice command can sit in its confirmation window: neither can
+/// overlap another pipeline.
+fn is_exclusive_binding(id: &str) -> bool {
+    id == "voice_edit" || id == "voice_command"
 }
 
 /// A keyboard/signal edge for a transcribe binding.
@@ -200,7 +210,8 @@ enum Effect {
 enum Command {
     Input(InputEvent),
     Cancel { recording_was_active: bool },
-    ProcessingFinished,
+    CaptureReleased,
+    PipelineFinished,
 }
 
 /// Decide whether a key-up should be deferred (so auto-repeat can cancel it)
@@ -208,7 +219,7 @@ enum Command {
 /// release currently ends the session: true for push-to-talk and for an
 /// unlocked hold-or-toggle session, false for toggle and a locked session.
 /// `held_binding` is the binding whose key we believe is down — the one
-/// recording, or the one remembered while the pipeline is busy.
+/// recording, or the one remembered to start later.
 fn classify_ptt_event(
     pending_release_binding: Option<&str>,
     is_pressed: bool,
@@ -235,8 +246,9 @@ fn classify_ptt_event(
 
 /// Pure lifecycle state machine: owns every transition decision (release
 /// grace, hold-vs-tap classification, debounce, busy-pipeline
-/// remember/forget, cancel, drain). Produces [`Effect`]s instead of touching
-/// the app, so unit tests exercise the real production logic.
+/// remember/forget, cancel, capture release, pipeline end). Produces
+/// [`Effect`]s instead of touching the app, so unit tests exercise the real
+/// production logic.
 ///
 /// All three activation modes run through one machine. A recording starts on
 /// key-down in every mode; what differs is how it ends:
@@ -251,6 +263,10 @@ struct CoordinatorState {
     last_press: Option<Instant>,
     pending_release: Option<PendingRelease>,
     pending_press: Option<PendingPress>,
+    /// Pipelines that got a Stop and haven't finished.
+    in_flight: usize,
+    /// One of those is a voice edit or voice command.
+    exclusive_in_flight: bool,
 }
 
 impl CoordinatorState {
@@ -261,7 +277,36 @@ impl CoordinatorState {
             last_press: None,
             pending_release: None,
             pending_press: None,
+            in_flight: 0,
+            exclusive_in_flight: false,
         }
+    }
+
+    /// A press for this binding can't start recording now, so it goes through
+    /// the remember/forget logic.
+    fn busy_for(&self, binding_id: &str) -> bool {
+        match self.stage {
+            Stage::Stopping => true,
+            Stage::Idle => {
+                self.in_flight > 0 && (self.exclusive_in_flight || is_exclusive_binding(binding_id))
+            }
+            Stage::Recording(_) => false,
+        }
+    }
+
+    /// A trigger key we believe is physically down should hold back dictation
+    /// output: an unlocked recording, or an unlocked dictation press waiting to
+    /// start. A press waiting on an exclusive binding doesn't count: it starts
+    /// only once every dictation has output, so holding output for it would
+    /// make it wait on itself.
+    fn key_believed_down(&self) -> bool {
+        let recording_held = matches!(self.stage, Stage::Recording(_))
+            && self.hold.as_ref().is_some_and(|h| !h.locked);
+        recording_held
+            || self
+                .pending_press
+                .as_ref()
+                .is_some_and(|p| !p.locked && !is_exclusive_binding(&p.binding_id))
     }
 
     /// Deadline of the deferred release, if any — drives `recv_timeout`.
@@ -269,7 +314,7 @@ impl CoordinatorState {
         self.pending_release.as_ref().map(|p| p.deadline)
     }
 
-    /// Whether the current session (recording, or remembered for the drain)
+    /// Whether the current session (recording, or remembered to start later)
     /// outlives the key, so releases are ignored and the next press ends it.
     fn is_locked(&self) -> bool {
         self.hold.as_ref().is_some_and(|h| h.locked)
@@ -288,8 +333,9 @@ impl CoordinatorState {
             .map(|pending| pending.binding_id.as_str());
         let held_binding = match &self.stage {
             Stage::Recording(id) => Some(id.as_str()),
-            Stage::Processing => self.pending_press.as_ref().map(|p| p.binding_id.as_str()),
-            Stage::Idle => None,
+            Stage::Idle | Stage::Stopping => {
+                self.pending_press.as_ref().map(|p| p.binding_id.as_str())
+            }
         };
         let hold_to_talk = input.mode != ShortcutActivation::Toggle && !self.is_locked();
 
@@ -332,10 +378,11 @@ impl CoordinatorState {
             self.last_press = Some(now);
         }
 
-        // A busy pipeline can't accept lifecycle changes now: classify the
-        // input against any already-remembered press instead of dropping it
-        // silently.
-        if let Stage::Processing = self.stage {
+        // This binding can't start now, or another press is already waiting:
+        // classify the input against the remembered press instead of dropping
+        // it silently. A recording starting past a waiting press would leave
+        // that press's key release with nothing to resolve it.
+        if self.busy_for(&input.binding_id) || self.pending_press.is_some() {
             // Only one press can be remembered. Once a binding has claimed it,
             // inputs for a different binding are ignored — the same rule as a
             // different binding pressed while recording — rather than silently
@@ -427,18 +474,18 @@ impl CoordinatorState {
                 pending.released_at,
                 pending.hold_threshold,
             ),
-            Stage::Processing => {
+            _ => {
                 self.finish_pending_hold(&pending);
                 None
             }
-            _ => None,
         }
     }
 
-    /// A press remembered while the pipeline was busy has been released for
-    /// real, still before the drain. A completed hold has nothing left to
-    /// start; a tap queues a locked session so the drain starts it — the
-    /// same hold-vs-tap rule as [`CoordinatorState::finish_hold`].
+    /// A remembered press has been released for real, before it could start.
+    /// A completed hold has nothing left to start; a tap queues a locked
+    /// session so the press still starts — the same hold-vs-tap rule as
+    /// [`CoordinatorState::finish_hold`]. Without a remembered press for this
+    /// binding there is nothing to resolve.
     fn finish_pending_hold(&mut self, release: &PendingRelease) {
         let Some(pending) = self
             .pending_press
@@ -452,7 +499,7 @@ impl CoordinatorState {
             .saturating_duration_since(pending.pressed_at);
         if held < release.hold_threshold {
             debug!(
-                "Tap ({held:?}) for '{}' while busy: will start locked on when the pipeline drains",
+                "Tap ({held:?}) for '{}' while busy: will start locked on once it can",
                 release.binding_id
             );
             pending.locked = true;
@@ -497,8 +544,9 @@ impl CoordinatorState {
         // An explicit cancel abandons any remembered start too — the user
         // asked for silence, not a deferred recording.
         self.pending_press = None;
-        // Don't reset during processing — wait for the pipeline to finish.
-        if !matches!(self.stage, Stage::Processing)
+        // Don't reset while stopping — wait for the microphone's release.
+        // Pipelines in flight report their own end.
+        if !matches!(self.stage, Stage::Stopping)
             && (recording_was_active || matches!(self.stage, Stage::Recording(_)))
         {
             self.stage = Stage::Idle;
@@ -506,14 +554,33 @@ impl CoordinatorState {
         }
     }
 
-    fn on_processing_finished(&mut self) -> Option<Effect> {
-        self.stage = Stage::Idle;
-        self.hold = None;
+    /// The microphone is free: the next recording may begin.
+    fn on_capture_released(&mut self) -> Option<Effect> {
+        if matches!(self.stage, Stage::Stopping) {
+            self.stage = Stage::Idle;
+        }
+        self.try_start_pending()
+    }
+
+    /// One pipeline ended, on any path.
+    fn on_pipeline_finished(&mut self) -> Option<Effect> {
+        self.in_flight = self.in_flight.saturating_sub(1);
+        if self.in_flight == 0 {
+            self.exclusive_in_flight = false;
+        }
+        self.try_start_pending()
+    }
+
+    /// Starts the remembered press if nothing holds it back any more.
+    fn try_start_pending(&mut self) -> Option<Effect> {
+        if self.stage != Stage::Idle {
+            return None;
+        }
+        if self.busy_for(&self.pending_press.as_ref()?.binding_id) {
+            return None;
+        }
         let pending = self.pending_press.take()?;
-        debug!(
-            "Pipeline drained; starting remembered press for '{}'",
-            pending.binding_id
-        );
+        debug!("Starting remembered press for '{}'", pending.binding_id);
         Some(self.begin_recording(
             pending.binding_id,
             pending.hotkey_string,
@@ -550,8 +617,12 @@ impl CoordinatorState {
     }
 
     fn begin_processing(&mut self, binding_id: String, hotkey_string: String) -> Effect {
-        self.stage = Stage::Processing;
+        self.stage = Stage::Stopping;
         self.hold = None;
+        self.in_flight += 1;
+        if is_exclusive_binding(&binding_id) {
+            self.exclusive_in_flight = true;
+        }
         Effect::Stop {
             binding_id,
             hotkey_string,
@@ -595,6 +666,7 @@ impl TranscriptionCoordinator {
                                 if !was_locked && state.is_recording_locked() {
                                     emit_recording_phase(&app, RecordingPhase::Locked);
                                 }
+                                output_order::global().set_key_down(state.key_believed_down());
                                 continue;
                             }
                             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -617,15 +689,21 @@ impl TranscriptionCoordinator {
                             recording_was_active,
                         } => {
                             // A cancel while transcribing ends the take too.
-                            let busy =
-                                recording_was_active || matches!(state.stage, Stage::Processing);
+                            let busy = recording_was_active
+                                || matches!(state.stage, Stage::Stopping)
+                                || state.in_flight > 0;
                             state.on_cancel(recording_was_active);
                             if busy {
                                 emit_recording_phase(&app, RecordingPhase::Cancelled);
                             }
                         }
-                        Command::ProcessingFinished => {
-                            if let Some(effect) = state.on_processing_finished() {
+                        Command::CaptureReleased => {
+                            if let Some(effect) = state.on_capture_released() {
+                                run_effect(&app, &mut state, effect);
+                            }
+                        }
+                        Command::PipelineFinished => {
+                            if let Some(effect) = state.on_pipeline_finished() {
                                 run_effect(&app, &mut state, effect);
                             }
                         }
@@ -633,6 +711,7 @@ impl TranscriptionCoordinator {
                     if !was_locked && state.is_recording_locked() {
                         emit_recording_phase(&app, RecordingPhase::Locked);
                     }
+                    output_order::global().set_key_down(state.key_believed_down());
                 }
                 debug!("Transcription coordinator exited");
             }));
@@ -714,8 +793,16 @@ impl TranscriptionCoordinator {
         }
     }
 
-    pub fn notify_processing_finished(&self) {
-        if self.tx.send(Command::ProcessingFinished).is_err() {
+    /// The stopped recording released the microphone.
+    pub fn notify_capture_released(&self) {
+        if self.tx.send(Command::CaptureReleased).is_err() {
+            warn!("Transcription coordinator channel closed");
+        }
+    }
+
+    /// A pipeline ended, on any path.
+    pub fn notify_pipeline_finished(&self) {
+        if self.tx.send(Command::PipelineFinished).is_err() {
             warn!("Transcription coordinator channel closed");
         }
     }
@@ -727,6 +814,9 @@ fn run_effect(app: &AppHandle, state: &mut CoordinatorState, effect: Effect) {
             binding_id,
             hotkey_string,
         } => {
+            // Starting can take a while (opening the microphone), and the key
+            // is already down: hold output back for all of it.
+            output_order::global().set_key_down(state.key_believed_down());
             let started = start(app, &binding_id, &hotkey_string);
             state.on_start_result(&binding_id, started);
             if started {
@@ -1036,7 +1126,7 @@ mod tests {
             result.stops, 1,
             "a genuine release should stop recording exactly once"
         );
-        assert_eq!(result.stage, Stage::Processing);
+        assert_eq!(result.stage, Stage::Stopping);
     }
 
     // ---------------------------------------------------------------------
@@ -1044,8 +1134,8 @@ mod tests {
     // through the real machine.
     // ---------------------------------------------------------------------
 
-    /// PTT press while the pipeline is busy is remembered and starts recording
-    /// once the pipeline drains.
+    /// PTT press before the microphone is released is remembered and starts
+    /// recording once it is.
     #[test]
     fn press_during_processing_starts_after_drain() {
         let mut state = CoordinatorState::new();
@@ -1063,11 +1153,12 @@ mod tests {
         let effect = state.on_input(ptt_input(true), now + Duration::from_millis(200));
         assert!(effect.is_none(), "busy pipeline must remember, not start");
 
-        let effect = state.on_processing_finished();
+        let effect = state.on_capture_released();
         assert!(
             matches!(effect, Some(Effect::Start { .. })),
-            "remembered press should start once the pipeline drains"
+            "remembered press should start once the microphone is released"
         );
+        assert_eq!(state.in_flight, 1, "the stopped pipeline is still running");
     }
 
     /// Two toggle presses inside one busy window net to no-op: nothing starts
@@ -1103,7 +1194,7 @@ mod tests {
         let effect = toggle(&mut state, now + Duration::from_millis(300));
         assert!(effect.is_none());
 
-        let effect = state.on_processing_finished();
+        let effect = state.on_capture_released();
         assert!(
             effect.is_none(),
             "even number of busy toggle presses must not start recording"
@@ -1131,16 +1222,19 @@ mod tests {
         state.on_cancel(false);
         assert_eq!(
             state.stage,
-            Stage::Processing,
+            Stage::Stopping,
             "cancel must not reset mid-processing — the pipeline still finishes"
         );
+        assert_eq!(state.in_flight, 1, "the pipeline reports its own end");
 
-        let effect = state.on_processing_finished();
+        let effect = state.on_capture_released();
         assert!(
             effect.is_none(),
             "cancelled session must not spawn a deferred recording"
         );
         assert_eq!(state.stage, Stage::Idle);
+        assert!(state.on_pipeline_finished().is_none());
+        assert_eq!(state.in_flight, 0);
     }
 
     fn toggle_input(external: bool) -> InputEvent {
@@ -1164,7 +1258,7 @@ mod tests {
         assert!(matches!(effect, Some(Effect::Start { .. })));
         let effect = state.on_input(toggle_input(true), now + Duration::from_millis(100));
         assert!(matches!(effect, Some(Effect::Stop { .. })));
-        assert_eq!(state.stage, Stage::Processing);
+        assert_eq!(state.stage, Stage::Stopping);
     }
 
     const OTHER_BINDING: &str = "transcribe_with_post_process";
@@ -1186,7 +1280,7 @@ mod tests {
             .is_none());
         assert!(state.on_input(toggle_input(true), at(400)).is_none());
 
-        let effect = state.on_processing_finished();
+        let effect = state.on_capture_released();
         assert!(
             effect.is_none(),
             "two transcribe toggles net to no-op; the ignored post-process toggle must not start"
@@ -1208,7 +1302,7 @@ mod tests {
             .on_input(toggle_input_for(OTHER_BINDING, true), at(300))
             .is_none());
 
-        match state.on_processing_finished() {
+        match state.on_capture_released() {
             Some(Effect::Start { binding_id, .. }) => assert_eq!(binding_id, BINDING),
             other => panic!("expected Start for '{BINDING}', got {other:?}"),
         }
@@ -1230,7 +1324,7 @@ mod tests {
             matches!(effect, Some(Effect::Stop { .. })),
             "second external edge inside DEBOUNCE must stop the recording"
         );
-        assert_eq!(state.stage, Stage::Processing);
+        assert_eq!(state.stage, Stage::Stopping);
     }
 
     /// Physical keyboard presses keep the debounce: a repeat inside the window
@@ -1304,7 +1398,7 @@ mod tests {
             matches!(state.on_grace_expired(), Some(Effect::Stop { .. })),
             "an 800ms hold must stop when its release grace elapses"
         );
-        assert_eq!(state.stage, Stage::Processing);
+        assert_eq!(state.stage, Stage::Stopping);
     }
 
     /// Hold-or-toggle: a tap keeps recording (locked on); the next press stops.
@@ -1331,11 +1425,11 @@ mod tests {
             state.on_input(input(mode, true), t0 + ms(5000)),
             Some(Effect::Stop { .. })
         ));
-        assert_eq!(state.stage, Stage::Processing);
+        assert_eq!(state.stage, Stage::Stopping);
         // The release of that stopping press lands in the busy window and is
         // ignored, so nothing is remembered for the drain.
         assert!(state.on_input(input(mode, false), t0 + ms(5080)).is_none());
-        assert!(state.on_processing_finished().is_none());
+        assert!(state.on_capture_released().is_none());
         assert_eq!(state.stage, Stage::Idle);
     }
 
@@ -1429,7 +1523,7 @@ mod tests {
         // Pressed again while busy; still held when the pipeline drains 700ms later.
         assert!(state.on_input(input(mode, true), t0 + ms(1000)).is_none());
         assert!(matches!(
-            state.on_processing_finished(),
+            state.on_capture_released(),
             Some(Effect::Start { .. })
         ));
         // Released 100ms after recording began — but 800ms after key-down.
@@ -1533,7 +1627,7 @@ mod tests {
             state.on_grace_expired(),
             Some(Effect::Stop { .. })
         ));
-        assert_eq!(state.stage, Stage::Processing);
+        assert_eq!(state.stage, Stage::Stopping);
     }
 
     #[test]
@@ -1548,7 +1642,7 @@ mod tests {
         assert!(state.on_grace_expired().is_none());
         assert!(state.is_locked(), "a busy tap should queue a locked start");
         assert!(matches!(
-            state.on_processing_finished(),
+            state.on_capture_released(),
             Some(Effect::Start { .. })
         ));
         assert!(state.is_locked());
@@ -1567,7 +1661,7 @@ mod tests {
         assert!(!state.is_locked());
 
         assert!(
-            state.on_processing_finished().is_none(),
+            state.on_capture_released().is_none(),
             "a 600ms hold that ended before the drain has nothing left to start"
         );
         assert_eq!(state.stage, Stage::Idle);
@@ -1593,7 +1687,7 @@ mod tests {
         assert!(state.on_input(input(mode, false), t0 + ms(1600)).is_none());
         assert!(state.grace_deadline().is_none());
 
-        assert!(state.on_processing_finished().is_none());
+        assert!(state.on_capture_released().is_none());
         assert_eq!(state.stage, Stage::Idle);
     }
 
@@ -1606,7 +1700,7 @@ mod tests {
         assert!(state.on_input(ptt_input(true), t0 + ms(1000)).is_none());
         assert!(state.on_input(ptt_input(false), t0 + ms(1040)).is_none());
         assert!(state.on_grace_expired().is_none());
-        assert!(state.on_processing_finished().is_none());
+        assert!(state.on_capture_released().is_none());
     }
 
     /// The pipeline drains inside the 50ms grace of a busy tap: recording
@@ -1622,7 +1716,7 @@ mod tests {
         assert!(state.on_input(input(mode, true), t0 + ms(1000)).is_none());
         assert!(state.on_input(input(mode, false), t0 + ms(1100)).is_none());
         assert!(matches!(
-            state.on_processing_finished(),
+            state.on_capture_released(),
             Some(Effect::Start { .. })
         ));
         assert!(!state.is_locked());
@@ -1654,7 +1748,7 @@ mod tests {
 
         // Drain at ~t0 + 1300ms with the key still down.
         assert!(matches!(
-            state.on_processing_finished(),
+            state.on_capture_released(),
             Some(Effect::Start { .. })
         ));
         assert!(!state.is_locked());
@@ -1671,6 +1765,362 @@ mod tests {
             matches!(state.on_grace_expired(), Some(Effect::Stop { .. })),
             "held 400ms since the real key-down: must stop, not lock"
         );
-        assert_eq!(state.stage, Stage::Processing);
+        assert_eq!(state.stage, Stage::Stopping);
+    }
+
+    // ---------------------------------------------------------------------
+    // Overlapping pipelines: dictation may start again once the microphone is
+    // released; voice edit and voice command run alone.
+    // ---------------------------------------------------------------------
+
+    const VOICE_EDIT: &str = "voice_edit";
+    const VOICE_COMMAND: &str = "voice_command";
+
+    /// Starts and stops a toggle recording of `binding_id`, leaving it Stopping.
+    fn stop_toggle_take(state: &mut CoordinatorState, binding_id: &str, at: Instant) {
+        assert!(matches!(
+            state.on_input(toggle_input_for(binding_id, true), at),
+            Some(Effect::Start { .. })
+        ));
+        assert!(matches!(
+            state.on_input(toggle_input_for(binding_id, true), at + ms(100)),
+            Some(Effect::Stop { .. })
+        ));
+        assert_eq!(state.stage, Stage::Stopping);
+    }
+
+    #[test]
+    fn press_before_capture_release_starts_on_release_with_one_in_flight() {
+        let mut state = CoordinatorState::new();
+        let t0 = Instant::now();
+        stop_toggle_take(&mut state, BINDING, t0);
+
+        assert!(
+            state.on_input(toggle_input(true), t0 + ms(200)).is_none(),
+            "the microphone isn't free yet"
+        );
+
+        assert!(matches!(
+            state.on_capture_released(),
+            Some(Effect::Start { .. })
+        ));
+        assert_eq!(state.in_flight, 1);
+        assert_eq!(state.stage, Stage::Recording(BINDING.to_string()));
+    }
+
+    #[test]
+    fn dictation_press_after_capture_release_starts_with_a_pipeline_in_flight() {
+        let mut state = CoordinatorState::new();
+        let t0 = Instant::now();
+        stop_toggle_take(&mut state, BINDING, t0);
+        assert!(state.on_capture_released().is_none());
+        assert_eq!(state.stage, Stage::Idle);
+
+        assert!(matches!(
+            state.on_input(toggle_input(true), t0 + ms(200)),
+            Some(Effect::Start { .. })
+        ));
+        assert_eq!(state.in_flight, 1);
+    }
+
+    #[test]
+    fn voice_edit_during_dictation_waits_for_the_last_pipeline() {
+        let mut state = CoordinatorState::new();
+        let t0 = Instant::now();
+        stop_toggle_take(&mut state, BINDING, t0);
+
+        assert!(state
+            .on_input(toggle_input_for(VOICE_EDIT, true), t0 + ms(200))
+            .is_none());
+        assert!(
+            state.on_capture_released().is_none(),
+            "a free microphone isn't enough for an exclusive binding"
+        );
+        assert!(state.pending_press.is_some());
+
+        match state.on_pipeline_finished() {
+            Some(Effect::Start { binding_id, .. }) => assert_eq!(binding_id, VOICE_EDIT),
+            other => panic!("expected Start for '{VOICE_EDIT}', got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn voice_edit_press_after_capture_release_is_remembered() {
+        let mut state = CoordinatorState::new();
+        let t0 = Instant::now();
+        stop_toggle_take(&mut state, BINDING, t0);
+        assert!(state.on_capture_released().is_none());
+
+        assert!(state
+            .on_input(toggle_input_for(VOICE_COMMAND, true), t0 + ms(200))
+            .is_none());
+        assert!(state.pending_press.is_some());
+        assert_eq!(state.stage, Stage::Idle);
+    }
+
+    #[test]
+    fn dictation_during_voice_command_is_remembered_until_it_ends() {
+        let mut state = CoordinatorState::new();
+        let t0 = Instant::now();
+        stop_toggle_take(&mut state, VOICE_COMMAND, t0);
+        assert!(state.on_capture_released().is_none());
+        assert!(state.exclusive_in_flight);
+
+        assert!(state.on_input(toggle_input(true), t0 + ms(200)).is_none());
+        assert!(state.pending_press.is_some());
+        assert_eq!(state.stage, Stage::Idle);
+
+        assert!(matches!(
+            state.on_pipeline_finished(),
+            Some(Effect::Start { .. })
+        ));
+        assert!(!state.exclusive_in_flight);
+    }
+
+    #[test]
+    fn exclusive_binding_starts_only_after_all_three_pipelines_finish() {
+        let mut state = CoordinatorState::new();
+        let t0 = Instant::now();
+        for take in 0..3 {
+            stop_toggle_take(&mut state, BINDING, t0 + ms(1000 * take));
+            assert!(state.on_capture_released().is_none());
+        }
+        assert_eq!(state.in_flight, 3);
+
+        assert!(state
+            .on_input(toggle_input_for(VOICE_EDIT, true), t0 + ms(5000))
+            .is_none());
+
+        assert!(state.on_pipeline_finished().is_none());
+        assert!(state.on_pipeline_finished().is_none());
+        assert!(matches!(
+            state.on_pipeline_finished(),
+            Some(Effect::Start { .. })
+        ));
+        assert_eq!(state.in_flight, 0);
+    }
+
+    #[test]
+    fn pipeline_finishing_during_stopping_starts_nothing() {
+        let mut state = CoordinatorState::new();
+        let t0 = Instant::now();
+        stop_toggle_take(&mut state, BINDING, t0);
+        assert!(state.on_capture_released().is_none());
+        stop_toggle_take(&mut state, BINDING, t0 + ms(1000));
+        assert!(state.on_input(toggle_input(true), t0 + ms(2000)).is_none());
+
+        assert!(
+            state.on_pipeline_finished().is_none(),
+            "the second recording still holds the microphone"
+        );
+        assert_eq!(state.stage, Stage::Stopping);
+        assert!(matches!(
+            state.on_capture_released(),
+            Some(Effect::Start { .. })
+        ));
+    }
+
+    #[test]
+    fn cancel_clears_the_pending_press_and_leaves_in_flight_alone() {
+        let mut state = CoordinatorState::new();
+        let t0 = Instant::now();
+        stop_toggle_take(&mut state, BINDING, t0);
+        assert!(state.on_capture_released().is_none());
+        assert!(state
+            .on_input(toggle_input_for(VOICE_EDIT, true), t0 + ms(200))
+            .is_none());
+
+        state.on_cancel(false);
+
+        assert!(state.pending_press.is_none());
+        assert_eq!(state.in_flight, 1);
+        assert!(state.on_pipeline_finished().is_none());
+    }
+
+    #[test]
+    fn cancelling_a_recording_with_a_pipeline_in_flight_keeps_counting_it() {
+        let mut state = CoordinatorState::new();
+        let t0 = Instant::now();
+        stop_toggle_take(&mut state, BINDING, t0);
+        assert!(state.on_capture_released().is_none());
+        assert!(matches!(
+            state.on_input(toggle_input(true), t0 + ms(200)),
+            Some(Effect::Start { .. })
+        ));
+
+        state.on_cancel(true);
+
+        assert_eq!(state.stage, Stage::Idle);
+        assert_eq!(state.in_flight, 1);
+    }
+
+    #[test]
+    fn in_flight_saturates_at_zero() {
+        let mut state = CoordinatorState::new();
+
+        assert!(state.on_pipeline_finished().is_none());
+
+        assert_eq!(state.in_flight, 0);
+    }
+
+    #[test]
+    fn external_toggles_keep_parity_across_overlapping_pipelines() {
+        let mut state = CoordinatorState::new();
+        let t0 = Instant::now();
+        // Start A, stop A, start B while A is in flight, stop B.
+        stop_toggle_take(&mut state, BINDING, t0);
+        assert!(state.on_capture_released().is_none());
+        stop_toggle_take(&mut state, BINDING, t0 + ms(200));
+        // An edge landing before B's microphone is released starts C after it.
+        assert!(state.on_input(toggle_input(true), t0 + ms(400)).is_none());
+        assert!(matches!(
+            state.on_capture_released(),
+            Some(Effect::Start { .. })
+        ));
+        // The next edge stops C rather than starting a recording nobody stops.
+        assert!(matches!(
+            state.on_input(toggle_input(true), t0 + ms(500)),
+            Some(Effect::Stop { .. })
+        ));
+    }
+
+    #[test]
+    fn key_is_believed_down_while_a_push_to_talk_recording_runs() {
+        let mode = ShortcutActivation::PushToTalk;
+        let mut state = CoordinatorState::new();
+        let t0 = Instant::now();
+
+        state.on_input(input(mode, true), t0);
+        assert!(state.key_believed_down());
+
+        state.on_input(input(mode, false), t0 + ms(500));
+        assert!(matches!(
+            state.on_grace_expired(),
+            Some(Effect::Stop { .. })
+        ));
+        assert!(!state.key_believed_down(), "stopping: the key came up");
+    }
+
+    #[test]
+    fn key_is_not_believed_down_during_a_toggle_recording() {
+        let mut state = CoordinatorState::new();
+
+        state.on_input(toggle_input(false), Instant::now());
+
+        assert_eq!(state.stage, Stage::Recording(BINDING.to_string()));
+        assert!(!state.key_believed_down());
+    }
+
+    #[test]
+    fn key_is_not_believed_down_after_a_tap_locks_the_recording() {
+        let mode = ShortcutActivation::HoldOrToggle;
+        let mut state = CoordinatorState::new();
+        let t0 = Instant::now();
+
+        state.on_input(input(mode, true), t0);
+        assert!(state.key_believed_down(), "could still become a hold");
+
+        state.on_input(input(mode, false), t0 + ms(100));
+        assert!(state.on_grace_expired().is_none());
+
+        assert!(!state.key_believed_down());
+    }
+
+    #[test]
+    fn key_is_believed_down_for_an_unlocked_pending_press_only() {
+        let mode = ShortcutActivation::HoldOrToggle;
+        let mut state = CoordinatorState::new();
+        let t0 = Instant::now();
+        hold_or_toggle_into_processing(&mut state, t0);
+        assert!(!state.key_believed_down());
+
+        assert!(state.on_input(input(mode, true), t0 + ms(1000)).is_none());
+        assert!(state.key_believed_down(), "held while waiting to start");
+
+        assert!(state.on_input(input(mode, false), t0 + ms(1100)).is_none());
+        assert!(state.on_grace_expired().is_none());
+        assert!(state.is_locked());
+        assert!(!state.key_believed_down(), "the tap's key came up");
+    }
+
+    #[test]
+    fn release_of_a_pending_press_resolves_while_idle_with_pipelines_in_flight() {
+        let mut state = CoordinatorState::new();
+        let t0 = Instant::now();
+        stop_toggle_take(&mut state, BINDING, t0);
+        assert!(state.on_capture_released().is_none());
+        let press = |is_pressed| InputEvent {
+            binding_id: VOICE_EDIT.to_string(),
+            hotkey_string: VOICE_EDIT.to_string(),
+            is_pressed,
+            mode: ShortcutActivation::PushToTalk,
+            hold_threshold: Duration::ZERO,
+            external: false,
+        };
+
+        assert!(state.on_input(press(true), t0 + ms(200)).is_none());
+        assert!(state.on_input(press(false), t0 + ms(800)).is_none());
+        assert!(state.on_grace_expired().is_none());
+
+        assert!(
+            state.pending_press.is_none(),
+            "a finished hold starts nothing"
+        );
+        assert!(!state.key_believed_down());
+    }
+
+    fn voice_edit_ptt(is_pressed: bool) -> InputEvent {
+        InputEvent {
+            binding_id: VOICE_EDIT.to_string(),
+            hotkey_string: VOICE_EDIT.to_string(),
+            is_pressed,
+            mode: ShortcutActivation::PushToTalk,
+            hold_threshold: Duration::ZERO,
+            external: false,
+        }
+    }
+
+    #[test]
+    fn dictation_press_cannot_start_past_a_remembered_exclusive_press() {
+        let mut state = CoordinatorState::new();
+        let t0 = Instant::now();
+        stop_toggle_take(&mut state, BINDING, t0);
+        assert!(state.on_capture_released().is_none());
+        assert!(state.on_input(voice_edit_ptt(true), t0 + ms(200)).is_none());
+
+        assert!(
+            state.on_input(ptt_input(true), t0 + ms(300)).is_none(),
+            "only one press can wait, and it must stay resolvable"
+        );
+        assert!(matches!(state.stage, Stage::Idle));
+
+        assert!(state
+            .on_input(voice_edit_ptt(false), t0 + ms(800))
+            .is_none());
+        assert!(state.on_grace_expired().is_none());
+        assert!(
+            state.pending_press.is_none(),
+            "the waiting press's release still resolves it"
+        );
+    }
+
+    #[test]
+    fn held_exclusive_press_does_not_hold_back_the_output_it_waits_for() {
+        let mut state = CoordinatorState::new();
+        let t0 = Instant::now();
+        stop_toggle_take(&mut state, BINDING, t0);
+        assert!(state.on_capture_released().is_none());
+
+        assert!(state.on_input(voice_edit_ptt(true), t0 + ms(200)).is_none());
+        assert!(
+            !state.key_believed_down(),
+            "the dictation must output for this press to start"
+        );
+
+        match state.on_pipeline_finished() {
+            Some(Effect::Start { binding_id, .. }) => assert_eq!(binding_id, VOICE_EDIT),
+            other => panic!("expected Start for '{VOICE_EDIT}', got {other:?}"),
+        }
+        assert!(state.key_believed_down(), "now it is a held recording");
     }
 }

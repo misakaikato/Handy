@@ -1,7 +1,7 @@
 //! A recording's live decode: a stream the model decodes as audio arrives,
 //! or long-form chunks decoded as the recording goes.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use log::{debug, error, info};
@@ -41,6 +41,8 @@ impl<'a> LiveSession<'a> {
         mode: LiveDecode,
         info: &LoadedInfo,
         model_id: &str,
+        worker_id: u64,
+        preview_open: Arc<AtomicBool>,
     ) -> Option<Self> {
         if mode == LiveDecode::None {
             return None;
@@ -55,7 +57,15 @@ impl<'a> LiveSession<'a> {
                 // A stream's language is fixed before any audio, so it can't
                 // be detected; a detect plan falls back.
                 let setup = tm.setup_for(info, &settings, &plan, &[]);
-                let stream = StreamSession::begin(tm, info, &settings, &setup, model_id)?;
+                let stream = StreamSession::begin(
+                    tm,
+                    info,
+                    &settings,
+                    &setup,
+                    model_id,
+                    worker_id,
+                    preview_open,
+                )?;
                 LiveDecoder::Stream(stream, Box::new(setup))
             }
             LiveDecode::Chunked => {
@@ -159,6 +169,8 @@ impl<'a> StreamSession<'a> {
         settings: &AppSettings,
         setup: &RunSetup,
         model_id: &str,
+        worker_id: u64,
+        preview_open: Arc<AtomicBool>,
     ) -> Option<Self> {
         let output_language = setup.output_language(settings, None);
 
@@ -178,7 +190,9 @@ impl<'a> StreamSession<'a> {
                     perf.record_emit();
                     let (committed, tentative) =
                         preview_script.convert(&text.committed, &text.tentative, &languages);
-                    emit_stream_text(&app_handle, &committed, &tentative);
+                    if preview_open.load(Ordering::Acquire) {
+                        emit_stream_text(&app_handle, &committed, &tentative);
+                    }
                 }
                 perf.maybe_log();
             }
@@ -202,7 +216,9 @@ impl<'a> StreamSession<'a> {
             }
         };
 
-        tm.stream_active.store(true, Ordering::Release);
+        if tm.active_stream_worker.load(Ordering::Acquire) == worker_id {
+            tm.stream_active.store(true, Ordering::Release);
+        }
         info!(
             "Live streaming transcription started (model '{}', backend '{}')",
             model_id, info.backend

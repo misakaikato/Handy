@@ -1323,10 +1323,16 @@ impl AudioRecordingManager {
         self.recording_active.load(Ordering::SeqCst)
     }
 
-    /// Cancel any ongoing recording without returning audio samples
-    pub fn cancel_recording(&self) {
-        self.invalidate_recording_readiness();
+    /// Every pipeline stopped before this call sees itself cancelled.
+    pub fn cancel_pipelines(&self) {
         self.cancel_generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Discard the recording in progress, leaving pipelines already in flight
+    /// alone. Returns whether there was one; one that is already stopping
+    /// belongs to its pipeline.
+    pub fn cancel_capture(&self) -> bool {
+        self.invalidate_recording_readiness();
         let mut state = self.state.lock().unwrap();
 
         match *state {
@@ -1348,11 +1354,13 @@ impl AudioRecordingManager {
                         self.stop_microphone_stream();
                     }
                 }
+                true
             }
             RecordingState::Stopping => {
                 debug!("Cancellation requested while recording is stopping");
+                false
             }
-            RecordingState::Idle => {}
+            RecordingState::Idle => false,
         }
     }
 }

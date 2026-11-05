@@ -695,6 +695,14 @@ pub fn is_session_showing() -> bool {
     OVERLAY_SESSION_SHOWING.load(Ordering::SeqCst)
 }
 
+/// Whether the overlay's latest show was a notice. The initial
+/// `OVERLAY_NOTICE_GENERATION` matches no show generation, so this is false
+/// until one has been shown.
+pub fn is_notice_showing() -> bool {
+    OVERLAY_NOTICE_GENERATION.load(Ordering::SeqCst)
+        == OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst)
+}
+
 /// Updates the overlay window position based on current settings
 pub fn update_overlay_position(app_handle: &AppHandle) {
     // Positioning queries monitors/cursor (GDK/Xlib on Linux) and moves the
