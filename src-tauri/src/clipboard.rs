@@ -10,14 +10,16 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::sync::{mpsc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+use tauri::image::Image;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
 #[cfg(target_os = "linux")]
 use crate::utils::{is_gnome_wayland, is_kde_wayland, is_wayland};
 
-/// Serializes pastes: overlapping ones would restore each other's transcript as
-/// the user's clipboard. Only taken by `paste`, which never runs on the main thread.
+/// Serializes pastes and the clipboard restores they schedule: overlapping ones
+/// would restore each other's transcript as the user's clipboard. Never taken on
+/// the main thread.
 static PASTE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Runs `f` with the shared Enigo on the main thread (macOS TIS APIs require it)
@@ -118,23 +120,102 @@ fn restore_decision(ticket: u64, latest: u64) -> RestoreDecision {
     }
 }
 
+/// The clipboard content a paste displaced, as read before it wrote.
+struct SavedClipboard {
+    text: Option<String>,
+    image: Option<Image<'static>>,
+}
+
+/// Content still owed back to the clipboard, and the generation that owes it.
+struct PendingRestore<T> {
+    ticket: u64,
+    content: T,
+}
+
+/// The latest paste's displaced content until its restore runs. A paste landing
+/// first inherits it: what the clipboard holds then is the previous transcript,
+/// not anything of the user's.
+static PENDING_RESTORE: Mutex<Option<PendingRestore<SavedClipboard>>> = Mutex::new(None);
+
+fn lock_pending_restore() -> MutexGuard<'static, Option<PendingRestore<SavedClipboard>>> {
+    PENDING_RESTORE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Empties `pending`, returning its content if the next paste may treat it as
+/// the clipboard's real content. A newer writer owns the clipboard otherwise,
+/// and the paste reads what that writer left.
+fn inherit_pending_restore<T>(pending: &mut Option<PendingRestore<T>>, latest: u64) -> Option<T> {
+    pending
+        .take()
+        .filter(|restore| restore.ticket == latest)
+        .map(|restore| restore.content)
+}
+
+/// Takes the content `ticket` owes, if no newer clipboard write claimed
+/// ownership and no later paste inherited it.
+fn claim_due_restore<T>(
+    pending: &mut Option<PendingRestore<T>>,
+    ticket: u64,
+    latest: u64,
+) -> Option<T> {
+    if restore_decision(ticket, latest) == RestoreDecision::Cancelled {
+        return None;
+    }
+    pending
+        .take_if(|restore| restore.ticket == ticket)
+        .map(|restore| restore.content)
+}
+
+/// Writes displaced content back. Text takes priority; an image is only
+/// restored when the clipboard held no text at all, and a clipboard that was
+/// empty goes back to empty so the transcript isn't left behind.
+fn write_saved_clipboard(app_handle: &AppHandle, saved: SavedClipboard) {
+    let clipboard = app_handle.clipboard();
+    if let Some(clipboard_content) = saved.text {
+        let _ = write_text_to_clipboard(app_handle, &clipboard_content);
+    } else if let Some(image) = saved.image {
+        info!("Restoring image to clipboard");
+        let _ = clipboard.write_image(&image);
+    } else {
+        let _ = clipboard.clear();
+    }
+}
+
 /// Restores the saved clipboard content off the paste path: waits the
 /// configured settle delay on a background thread, then restores only if no
-/// newer clipboard write claimed ownership in the meantime.
-fn spawn_clipboard_restore(
-    ticket: u64,
-    paste_delay_after_ms: u64,
-    restore: impl FnOnce() + Send + 'static,
-) {
+/// newer clipboard write claimed ownership in the meantime. `PASTE_LOCK` keeps
+/// a paste from reading the clipboard between the claim and the write.
+fn spawn_clipboard_restore(ticket: u64, paste_delay_after_ms: u64, app_handle: AppHandle) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(paste_delay_after_ms));
-        match restore_decision(ticket, latest_clipboard_generation()) {
-            RestoreDecision::Restore => restore(),
-            RestoreDecision::Cancelled => {
-                info!("Skipped stale clipboard restore: a newer clipboard write owns it");
-            }
+        let _paste = PASTE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let due = claim_due_restore(
+            &mut lock_pending_restore(),
+            ticket,
+            latest_clipboard_generation(),
+        );
+        match due {
+            Some(saved) => write_saved_clipboard(&app_handle, saved),
+            None => info!("Skipped stale clipboard restore: a newer clipboard write owns it"),
         }
     });
+}
+
+/// Reads what a paste is about to displace.
+fn read_clipboard_for_restore(app_handle: &AppHandle) -> SavedClipboard {
+    let clipboard = app_handle.clipboard();
+    let text = clipboard.read_text().ok().filter(|t| !t.is_empty());
+    // Only probe for an image when there is no text to restore. Text is by far the
+    // common case, and reading an image decodes the full bitmap, so this keeps the
+    // text path exactly as cheap as it was before.
+    let image = if text.is_none() {
+        clipboard.read_image().ok().map(|image| image.to_owned())
+    } else {
+        None
+    };
+    SavedClipboard { text, image }
 }
 
 /// Pastes text using the clipboard: saves current content, writes text, sends paste keystroke, restores clipboard.
@@ -150,29 +231,21 @@ fn paste_via_clipboard(
     paste_modifier_hold_ms: u64,
     clipboard_handling: ClipboardHandling,
 ) -> Result<(), String> {
-    let clipboard = app_handle.clipboard();
-    let saved_text = clipboard.read_text().ok().filter(|t| !t.is_empty());
-    // Only probe for an image when there is no text to restore. Text is by far the
-    // common case, and reading an image decodes the full bitmap, so this keeps the
-    // text path exactly as cheap as it was before.
-    let saved_image = if saved_text.is_none() {
-        clipboard.read_image().ok().map(|image| image.to_owned())
-    } else {
-        None
-    };
+    let inherited =
+        inherit_pending_restore(&mut lock_pending_restore(), latest_clipboard_generation());
+    let saved = inherited.unwrap_or_else(|| read_clipboard_for_restore(app_handle));
 
     // Claim clipboard ownership before writing, so a still-pending restore
     // from a previous paste cancels instead of racing this one.
     let ticket = bump_clipboard_generation();
 
-    // Write text to clipboard first
-    write_text_to_clipboard(app_handle, text)?;
-
-    std::thread::sleep(Duration::from_millis(paste_delay_ms));
-
-    // Capture key injection errors so the original clipboard is restored before
-    // propagating them to the caller.
+    // Capture write and key injection errors so the original clipboard is
+    // restored before propagating them to the caller.
     let paste_result = (|| -> Result<(), String> {
+        write_text_to_clipboard(app_handle, text)?;
+
+        std::thread::sleep(Duration::from_millis(paste_delay_ms));
+
         // Send paste key combo
         #[cfg(target_os = "linux")]
         let key_combo_sent = try_send_key_combo_linux(paste_method)?;
@@ -205,35 +278,23 @@ fn paste_via_clipboard(
         return Ok(());
     }
 
-    let restore_app_handle = app_handle.clone();
-    let restore = move || {
-        let clipboard = restore_app_handle.clipboard();
-        // Restore original clipboard content even when key injection failed.
-        // Text takes priority so this path stays identical to the previous behavior;
-        // an image is only restored when the clipboard held no text at all, which is
-        // the case that used to silently wipe screenshots.
-        if let Some(clipboard_content) = saved_text {
-            let _ = write_text_to_clipboard(&restore_app_handle, &clipboard_content);
-        } else if let Some(image) = saved_image {
-            info!("Restoring image to clipboard");
-            let _ = clipboard.write_image(&image);
-        } else {
-            // Nothing was there to begin with — don't leave the transcription behind.
-            let _ = clipboard.clear();
-        }
-    };
-
     match paste_result {
         Ok(()) => {
             // Success: restore off the paste path. The target app still gets
             // its settle delay before the clipboard is put back, but the
             // pipeline no longer waits for it.
-            spawn_clipboard_restore(ticket, paste_delay_after_ms, restore);
+            *lock_pending_restore() = Some(PendingRestore {
+                ticket,
+                content: saved,
+            });
+            spawn_clipboard_restore(ticket, paste_delay_after_ms, app_handle.clone());
             Ok(())
         }
         // Failure is rare: keep the old synchronous restore so an error is
         // reported with the clipboard already back to its original state.
-        Err(_) => finish_clipboard_paste(paste_result, paste_delay_after_ms, restore),
+        Err(_) => finish_clipboard_paste(paste_result, paste_delay_after_ms, || {
+            write_saved_clipboard(app_handle, saved)
+        }),
     }
 }
 
@@ -1217,6 +1278,66 @@ e.g. 28:1 28:0 means pressing on the Enter button on a standard US keyboard.
         // restore was scheduled: restoring would clobber its content.
         assert_eq!(restore_decision(3, 4), RestoreDecision::Cancelled);
         assert_eq!(restore_decision(3, 9), RestoreDecision::Cancelled);
+    }
+
+    #[test]
+    fn second_paste_inherits_a_live_pending_restore() {
+        let mut pending = Some(PendingRestore {
+            ticket: 5,
+            content: "the user's copy",
+        });
+
+        assert_eq!(
+            inherit_pending_restore(&mut pending, 5),
+            Some("the user's copy")
+        );
+        assert!(pending.is_none(), "inheriting takes the item");
+    }
+
+    #[test]
+    fn pending_restore_is_not_inherited_after_another_writer_bumped() {
+        let mut pending = Some(PendingRestore {
+            ticket: 5,
+            content: "the user's copy",
+        });
+
+        assert_eq!(inherit_pending_restore(&mut pending, 6), None);
+        assert!(pending.is_none(), "a stale item is dropped, not kept");
+    }
+
+    #[test]
+    fn inheriting_with_nothing_pending_reads_the_clipboard() {
+        let mut pending: Option<PendingRestore<&str>> = None;
+
+        assert_eq!(inherit_pending_restore(&mut pending, 5), None);
+    }
+
+    #[test]
+    fn due_restore_claims_only_its_own_live_ticket() {
+        let mut pending = Some(PendingRestore {
+            ticket: 5,
+            content: "the user's copy",
+        });
+
+        // An earlier paste's restore, whose content a later paste inherited.
+        assert_eq!(claim_due_restore(&mut pending, 4, 5), None);
+        assert!(pending.is_some(), "the current paste still owes it");
+
+        assert_eq!(
+            claim_due_restore(&mut pending, 5, 5),
+            Some("the user's copy")
+        );
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    fn due_restore_yields_to_a_newer_clipboard_writer() {
+        let mut pending = Some(PendingRestore {
+            ticket: 5,
+            content: "the user's copy",
+        });
+
+        assert_eq!(claim_due_restore(&mut pending, 5, 6), None);
     }
 
     #[test]
