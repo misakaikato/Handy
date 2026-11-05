@@ -353,6 +353,10 @@
           "voice_edit": {
             "name": "语音编辑快捷键",
             "description": "根据口述指令改写焦点应用中选中的文字。"
+          },
+          "voice_note": {
+            "name": "随手记快捷键",
+            "description": "把口述内容追加到当天的日记。"
           }
         },
         "errors": {
@@ -477,7 +481,8 @@
         "transcription": "转录",
         "history": "历史",
         "experimental": "实验性",
-        "voiceCommand": "语音命令"
+        "voiceCommand": "语音命令",
+        "voiceNote": "随手记"
       },
       "experimentalToggle": {
         "label": "实验性功能",
@@ -665,6 +670,24 @@
       "cursorContextChars": {
         "title": "光标上下文长度",
         "description": "光标前后各自最多读取的字符数。"
+      },
+      "voiceNote": {
+        "title": "语音随手记",
+        "description": "添加一个快捷键：像普通听写一样录音，然后把文字追加到当天的 Obsidian 日记，而不是粘贴。不影响光标和剪贴板。开头说「待办」的内容会写成任务。",
+        "shortcut": {
+          "title": "随手记快捷键",
+          "description": "按下后口述一条笔记，按住说话/切换的行为与听写相同。"
+        },
+        "vault": {
+          "title": "Obsidian 库",
+          "description": "笔记写入的库文件夹。日记的位置和模板取自库里的「日记」设置。",
+          "placeholder": "库文件夹",
+          "choose": "选择文件夹"
+        },
+        "section": {
+          "title": "日记小节",
+          "description": "笔记所在的三级标题。日记里没有这个标题时，会在末尾新建。"
+        }
       },
       "voiceCommand": {
         "title": "语音命令",
@@ -1190,6 +1213,8 @@
     "postProcessFailed": "后处理未完成，因此按原样粘贴转录内容。",
     "voiceEditFailedTitle": "语音编辑失败",
     "voiceEditFailed": "已保留原文选中内容不变。请检查后处理提供商设置，原因见 handy.log。",
+    "voiceNoteFailedTitle": "随手记失败",
+    "voiceNoteFailed": "这条没有写入日记。已转录的内容保留在历史记录里。",
     "filePostProcessFailedTitle": "已转录，未经后处理",
     "filePostProcessFailed": "后处理未完成，因此按原样保存转录内容。",
     "fileTranscriptionFailedTitle": "文件转录失败",
@@ -1219,7 +1244,8 @@
     "transcribing": "正在转录...",
     "processing": "处理中...",
     "loadingModel": "正在加载模型...",
-    "backlog": "{{count}} 条处理中"
+    "backlog": "{{count}} 条处理中",
+    "noteSaved": "已记入日记"
   },
   "secureInput": {
     "blockedWithCulprit_one": "{{name}} 可能正在阻止 1 个快捷键",

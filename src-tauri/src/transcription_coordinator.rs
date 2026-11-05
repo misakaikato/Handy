@@ -161,7 +161,8 @@ enum Stage {
 
 /// Voice edit reads the selection when it starts and pastes over it at the
 /// end, and voice command can sit in its confirmation window: neither can
-/// overlap another pipeline.
+/// overlap another pipeline. A voice note touches neither the cursor nor the
+/// clipboard, so it can.
 fn is_exclusive_binding(id: &str) -> bool {
     id == "voice_edit" || id == "voice_command"
 }
@@ -644,6 +645,7 @@ pub fn is_transcribe_binding(id: &str) -> bool {
         || id == "transcribe_with_post_process"
         || id == "voice_edit"
         || id == "voice_command"
+        || id == "voice_note"
 }
 
 impl TranscriptionCoordinator {
@@ -1775,6 +1777,7 @@ mod tests {
 
     const VOICE_EDIT: &str = "voice_edit";
     const VOICE_COMMAND: &str = "voice_command";
+    const VOICE_NOTE: &str = "voice_note";
 
     /// Starts and stops a toggle recording of `binding_id`, leaving it Stopping.
     fn stop_toggle_take(state: &mut CoordinatorState, binding_id: &str, at: Instant) {
@@ -1856,6 +1859,41 @@ mod tests {
             .is_none());
         assert!(state.pending_press.is_some());
         assert_eq!(state.stage, Stage::Idle);
+    }
+
+    #[test]
+    fn voice_note_is_a_transcribe_binding_but_not_exclusive() {
+        assert!(is_transcribe_binding(VOICE_NOTE));
+        assert!(!is_exclusive_binding(VOICE_NOTE));
+    }
+
+    #[test]
+    fn voice_note_starts_at_once_while_a_dictation_is_in_flight() {
+        let mut state = CoordinatorState::new();
+        let t0 = Instant::now();
+        stop_toggle_take(&mut state, BINDING, t0);
+        assert!(state.on_capture_released().is_none());
+        assert_eq!(state.in_flight, 1);
+
+        assert!(matches!(
+            state.on_input(toggle_input_for(VOICE_NOTE, true), t0 + ms(200)),
+            Some(Effect::Start { .. })
+        ));
+    }
+
+    #[test]
+    fn dictation_starts_at_once_while_a_voice_note_is_in_flight() {
+        let mut state = CoordinatorState::new();
+        let t0 = Instant::now();
+        stop_toggle_take(&mut state, VOICE_NOTE, t0);
+        assert!(state.on_capture_released().is_none());
+        assert_eq!(state.in_flight, 1);
+        assert!(!state.exclusive_in_flight);
+
+        assert!(matches!(
+            state.on_input(toggle_input(true), t0 + ms(200)),
+            Some(Effect::Start { .. })
+        ));
     }
 
     #[test]

@@ -320,6 +320,9 @@ pub fn resume_all_shortcuts(app: &AppHandle) {
         if id == "voice_command" && !settings.voice_command_enabled {
             continue;
         }
+        if id == "voice_note" && !settings.voice_note_enabled {
+            continue;
+        }
         if let Err(e) = register_shortcut(app, binding.clone()) {
             debug!("resume_all_shortcuts: could not register '{}': {}", id, e);
         }
@@ -524,6 +527,11 @@ fn register_all_shortcuts_for_implementation(
 
         // Skip the voice-command shortcut when the feature is disabled
         if id == "voice_command" && !current_settings.voice_command_enabled {
+            continue;
+        }
+
+        // Skip the voice-note shortcut when the feature is disabled
+        if id == "voice_note" && !current_settings.voice_note_enabled {
             continue;
         }
 
@@ -1055,6 +1063,54 @@ pub fn change_voice_command_fallback_llm_setting(
 pub fn change_voice_command_confirm_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
     let mut settings = settings::get_settings(&app);
     settings.voice_command_confirm = enabled;
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_voice_note_enabled_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.voice_note_enabled = enabled;
+    settings::write_settings(&app, settings.clone());
+
+    // Register or unregister the voice-note shortcut
+    if let Some(binding) = settings.bindings.get("voice_note").cloned() {
+        if enabled {
+            let _ = register_shortcut(&app, binding);
+        } else {
+            let _ = unregister_shortcut(&app, binding);
+        }
+    }
+
+    crate::secure_input::reconcile_fallback(&app);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_voice_note_vault_path_setting(
+    app: AppHandle,
+    path: Option<String>,
+) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.voice_note_vault_path = path
+        .map(|path| path.trim().to_string())
+        .filter(|path| !path.is_empty());
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_voice_note_section_setting(app: AppHandle, section: String) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    let section = section.trim().to_string();
+    settings.voice_note_section = if section.is_empty() {
+        settings::default_voice_note_section()
+    } else {
+        section
+    };
     settings::write_settings(&app, settings);
     Ok(())
 }

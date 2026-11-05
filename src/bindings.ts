@@ -529,6 +529,36 @@ async resolveVoiceCommandConfirmation(id: number, run: boolean) : Promise<Result
     else return { status: "error", error: e  as any };
 }
 },
+async changeVoiceNoteEnabledSetting(enabled: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_voice_note_enabled_setting", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async changeVoiceNoteVaultPathSetting(path: string | null) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_voice_note_vault_path_setting", { path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async changeVoiceNoteSectionSetting(section: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_voice_note_section_setting", { section }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The vaults Obsidian knows about, the open one first. Empty if it can't tell.
+ */
+async detectObsidianVaults() : Promise<string[]> {
+    return await TAURI_INVOKE("detect_obsidian_vaults");
+},
 /**
  * Temporarily unregister all bindings while the user is recording a
  * shortcut in the UI. This avoids firing actions while keys are recorded.
@@ -1503,7 +1533,20 @@ voice_command_confirm?: boolean;
 /**
  * User-defined phrase → command mappings, tried before the LLM fallback.
  */
-voice_command_entries?: VoiceCommandEntry[] }
+voice_command_entries?: VoiceCommandEntry[]; 
+/**
+ * Enable the voice-note shortcut: dictate a thought and have it appended
+ * to today's daily note instead of being pasted.
+ */
+voice_note_enabled?: boolean; 
+/**
+ * The Obsidian vault folder voice notes are written to.
+ */
+voice_note_vault_path?: string | null; 
+/**
+ * The `###` section of the daily note that voice notes go under.
+ */
+voice_note_section?: string }
 export type AudioDevice = { index: string; name: string; is_default: boolean }
 export type AutoSubmitKey = "enter" | "ctrl_enter" | "cmd_enter"
 export type AutoUnavailableReason = 
@@ -1693,7 +1736,7 @@ detail: string | null }
 /**
  * The frontend maps each code to its text in `src/lib/notices.ts`.
  */
-export type NoticeCode = "TranscriptionFailed" | "PasteFailed" | "NoMicrophone" | "MicPermissionDenied" | "RecordingFailed" | "ModelLoadFailed" | "PostProcessFailed" | "VoiceEditFailed" | "FileTranscriptionFailed" | "FilePostProcessFailed"
+export type NoticeCode = "TranscriptionFailed" | "PasteFailed" | "NoMicrophone" | "MicPermissionDenied" | "RecordingFailed" | "ModelLoadFailed" | "PostProcessFailed" | "VoiceEditFailed" | "VoiceNoteFailed" | "FileTranscriptionFailed" | "FilePostProcessFailed"
 export type NoticeLevel = 
 /**
  * Nothing came out, or Handy can't do its job.

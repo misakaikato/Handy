@@ -157,7 +157,8 @@
   animation: none;
   width: var(--ov-rest-w);
 }
-.scard.compact.cworking {
+.scard.compact.cworking,
+.scard.compact.csaved {
   width: var(--ov-work-w);
 }
 
@@ -481,6 +482,12 @@
   to {
     transform: rotate(1turn);
   }
+}
+.ssaved-check {
+  width: 13px;
+  height: 13px;
+  display: block;
+  color: var(--s-muted);
 }
 .swork-label {
   font-size: 12px;

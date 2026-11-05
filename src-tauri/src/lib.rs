@@ -39,6 +39,7 @@ mod tray_i18n;
 mod utils;
 mod voice_command;
 mod voice_edit;
+mod voice_note;
 pub mod webkit_renderer;
 mod wordlist;
 
@@ -747,6 +748,10 @@ fn build_specta_builder() -> Builder<tauri::Wry> {
             shortcut::change_voice_command_confirm_setting,
             shortcut::update_voice_command_entries,
             voice_command::resolve_voice_command_confirmation,
+            shortcut::change_voice_note_enabled_setting,
+            shortcut::change_voice_note_vault_path_setting,
+            shortcut::change_voice_note_section_setting,
+            voice_note::detect_obsidian_vaults,
             shortcut::suspend_all_bindings,
             shortcut::resume_all_bindings,
             shortcut::change_mute_while_recording_setting,

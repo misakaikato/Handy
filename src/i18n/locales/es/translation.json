@@ -1068,6 +1068,7 @@
     "postProcessFailed": "El post proceso no terminó, así que la transcripción se pegó tal cual.",
     "voiceEditFailedTitle": "Error en la edición por voz",
     "voiceEditFailed": "El texto seleccionado no ha cambiado. Consulta la configuración del proveedor de posprocesamiento y handy.log para ver el motivo.",
+    "voiceNoteFailedTitle": "Error en la nota de voz",
     "filePostProcessFailedTitle": "Transcrito sin post proceso",
     "filePostProcessFailed": "El post proceso no terminó, así que la transcripción se guardó tal cual.",
     "fileTranscriptionFailedTitle": "Error al transcribir el archivo",

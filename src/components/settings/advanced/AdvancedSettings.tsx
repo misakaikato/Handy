@@ -30,6 +30,7 @@ import { AirPodsMode } from "../AirPodsMode";
 import { FillerWordRemoval } from "../FillerWordRemoval";
 import { VadBackendSelector } from "../VadBackendSelector";
 import { VoiceCommandSettings } from "../VoiceCommandSettings";
+import { VoiceNoteSettings } from "../VoiceNoteSettings";
 
 export const AdvancedSettings: React.FC = () => {
   const { t } = useTranslation();
@@ -75,6 +76,10 @@ export const AdvancedSettings: React.FC = () => {
 
       <SettingsGroup title={t("settings.advanced.groups.voiceCommand")}>
         <VoiceCommandSettings />
+      </SettingsGroup>
+
+      <SettingsGroup title={t("settings.advanced.groups.voiceNote")}>
+        <VoiceNoteSettings />
       </SettingsGroup>
 
       {experimentalEnabled && (

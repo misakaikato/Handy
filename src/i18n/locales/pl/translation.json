@@ -1068,6 +1068,7 @@
     "postProcessFailed": "Postproces nie został ukończony, więc transkrypcja została wklejona bez zmian.",
     "voiceEditFailedTitle": "Edycja głosowa nie powiodła się",
     "voiceEditFailed": "Zaznaczony tekst pozostał bez zmian. Przyczynę znajdziesz w ustawieniach dostawcy przetwarzania końcowego i w pliku handy.log.",
+    "voiceNoteFailedTitle": "Notatka głosowa nie powiodła się",
     "filePostProcessFailedTitle": "Przetranskrybowano bez postprocesu",
     "filePostProcessFailed": "Postproces nie został ukończony, więc transkrypcja została zapisana bez zmian.",
     "fileTranscriptionFailedTitle": "Transkrypcja pliku nie powiodła się",

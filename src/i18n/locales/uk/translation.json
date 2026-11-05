@@ -1068,6 +1068,7 @@
     "postProcessFailed": "Постобробка не завершилася, тому розшифровку вставлено як є.",
     "voiceEditFailedTitle": "Не вдалося голосове редагування",
     "voiceEditFailed": "Виділений текст не змінено. Причину можна знайти в налаштуваннях постачальника постобробки та в handy.log.",
+    "voiceNoteFailedTitle": "Збій голосової нотатки",
     "filePostProcessFailedTitle": "Розшифровано без постобробки",
     "filePostProcessFailed": "Постобробка не завершилася, тому розшифровку збережено як є.",
     "fileTranscriptionFailedTitle": "Помилка транскрипції файлу",

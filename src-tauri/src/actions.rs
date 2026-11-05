@@ -20,6 +20,7 @@ use crate::tray::{set_tray_state, TrayIconState};
 use crate::utils::{
     self, show_processing_overlay, show_recording_overlay, show_transcribing_overlay,
 };
+use crate::voice_note;
 use crate::TranscriptionCoordinator;
 use log::{debug, error, info, warn};
 use once_cell::sync::Lazy;
@@ -27,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashMap;
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
@@ -191,6 +193,59 @@ async fn transcribe_stopped_recording(
     tauri::async_runtime::spawn_blocking(move || tm.transcribe_recording(samples, live))
         .await
         .unwrap_or_else(|e| Err(anyhow::anyhow!("Transcription task failed: {e}")))
+}
+
+/// A recording's WAV file, saving in the background.
+struct RecordingWav {
+    file_name: String,
+    path: PathBuf,
+    sample_count: usize,
+    saving: tauri::async_runtime::JoinHandle<anyhow::Result<()>>,
+}
+
+impl RecordingWav {
+    fn start_saving(hm: &HistoryManager, session: u64, samples: Vec<f32>) -> Self {
+        let file_name = format!(
+            "handy-{}-{session}.wav",
+            chrono::Utc::now().timestamp_millis()
+        );
+        let path = hm.recordings_dir().join(&file_name);
+        let sample_count = samples.len();
+        let save_path = path.clone();
+        let saving = tauri::async_runtime::spawn_blocking(move || {
+            crate::audio_toolkit::save_wav_file(&save_path, &samples)
+        });
+        Self {
+            file_name,
+            path,
+            sample_count,
+            saving,
+        }
+    }
+
+    /// Waits for the save and verifies it. Returns the file name a history entry
+    /// can point at, or `None` if the recording didn't make it to disk.
+    async fn finish(self) -> Option<String> {
+        match self.saving.await {
+            Ok(Ok(())) => {
+                match crate::audio_toolkit::verify_wav_file(&self.path, self.sample_count) {
+                    Ok(()) => Some(self.file_name),
+                    Err(e) => {
+                        error!("WAV verification failed: {}", e);
+                        None
+                    }
+                }
+            }
+            Ok(Err(e)) => {
+                error!("Failed to save WAV file: {}", e);
+                None
+            }
+            Err(e) => {
+                error!("WAV save task panicked: {}", e);
+                None
+            }
+        }
+    }
 }
 
 /// Per-stage latency of one transcription pipeline run, logged as a single
@@ -1079,7 +1134,14 @@ pub(crate) async fn process_transcription_output(
     transcription: &str,
     post_process: bool,
 ) -> ProcessedTranscription {
-    let settings = get_settings(app);
+    process_transcription_with(&get_settings(app), transcription, post_process).await
+}
+
+async fn process_transcription_with(
+    settings: &AppSettings,
+    transcription: &str,
+    post_process: bool,
+) -> ProcessedTranscription {
     let mut final_text = transcription.to_string();
     let mut post_processed_text: Option<String> = None;
     let mut post_process_prompt: Option<String> = None;
@@ -1087,7 +1149,7 @@ pub(crate) async fn process_transcription_output(
 
     if post_process {
         // A reply that's blank once cleaned is no better than none.
-        let outcome = match post_process_transcription(&settings, &final_text).await {
+        let outcome = match post_process_transcription(settings, &final_text).await {
             PostProcessOutcome::Done(text) => non_blank_post_processed_text(text)
                 .map_or(PostProcessOutcome::Failed, PostProcessOutcome::Done),
             outcome => outcome,
@@ -1101,7 +1163,7 @@ pub(crate) async fn process_transcription_output(
             PostProcessOutcome::Done(processed_text) => {
                 post_processed_text = Some(processed_text.clone());
                 final_text = processed_text;
-                post_process_prompt = selected_post_process_prompt(&settings);
+                post_process_prompt = selected_post_process_prompt(settings);
             }
         }
     }
@@ -1761,16 +1823,7 @@ fn stop_and_process_transcription(app: &AppHandle, binding_id: &str, post_proces
             } else {
                 // Save WAV concurrently with transcription
                 let sample_count = samples.len();
-                let file_name = format!(
-                    "handy-{}-{session}.wav",
-                    chrono::Utc::now().timestamp_millis()
-                );
-                let wav_path = hm.recordings_dir().join(&file_name);
-                let wav_path_for_verify = wav_path.clone();
-                let samples_for_wav = samples.clone();
-                let wav_handle = tauri::async_runtime::spawn_blocking(move || {
-                    crate::audio_toolkit::save_wav_file(&wav_path, &samples_for_wav)
-                });
+                let wav = RecordingWav::start_saving(&hm, session, samples.clone());
 
                 // Transcribe concurrently with WAV save: the live decode's
                 // result when it has one (all audio was already fed to it),
@@ -1781,28 +1834,7 @@ fn stop_and_process_transcription(app: &AppHandle, binding_id: &str, post_proces
                 let transcribe_elapsed = transcription_time.elapsed();
 
                 // Await WAV save and verify
-                let wav_saved = match wav_handle.await {
-                    Ok(Ok(())) => {
-                        match crate::audio_toolkit::verify_wav_file(
-                            &wav_path_for_verify,
-                            sample_count,
-                        ) {
-                            Ok(()) => true,
-                            Err(e) => {
-                                error!("WAV verification failed: {}", e);
-                                false
-                            }
-                        }
-                    }
-                    Ok(Err(e)) => {
-                        error!("Failed to save WAV file: {}", e);
-                        false
-                    }
-                    Err(e) => {
-                        error!("WAV save task panicked: {}", e);
-                        false
-                    }
-                };
+                let saved_wav = wav.finish().await;
 
                 if rm.was_cancelled_since(cancel_generation) {
                     debug!("Transcription operation cancelled before output handling");
@@ -1953,7 +1985,7 @@ fn stop_and_process_transcription(app: &AppHandle, binding_id: &str, post_proces
                         timings.queued += queue_started.elapsed();
 
                         // Save to history if WAV was saved
-                        if wav_saved {
+                        if let Some(file_name) = saved_wav {
                             if let Err(err) = hm.save_entry(
                                 file_name,
                                 transcription,
@@ -2049,7 +2081,7 @@ fn stop_and_process_transcription(app: &AppHandle, binding_id: &str, post_proces
                                 .with_detail(err.to_string()),
                         );
                         // Save entry with empty text so user can retry
-                        if wav_saved {
+                        if let Some(file_name) = saved_wav {
                             if let Err(save_err) = hm.save_entry(
                                 file_name,
                                 String::new(),
@@ -2443,6 +2475,246 @@ fn stop_and_process_voice_command(app: &AppHandle, binding_id: &str) {
     });
 }
 
+// Voice Note Action: record like normal dictation, then append the text to
+// today's daily note. Nothing goes near the cursor or the clipboard, so a note
+// can overlap dictations and takes no output ticket.
+struct VoiceNoteAction;
+
+/// A note has nothing to do with whatever window has focus, so that window's
+/// text must neither be read nor reach the model.
+fn voice_note_post_process_settings(settings: &AppSettings) -> AppSettings {
+    let mut settings = settings.clone();
+    settings.use_cursor_context = false;
+    settings
+}
+
+fn voice_note_failed(detail: String) -> Notice {
+    Notice::new(NoticeCode::VoiceNoteFailed, NoticeSource::Dictation).with_detail(detail)
+}
+
+impl ShortcutAction for VoiceNoteAction {
+    fn start(&self, app: &AppHandle, binding_id: &str, _shortcut_str: &str) {
+        debug!("VoiceNoteAction::start called for binding: {}", binding_id);
+        let settings = get_settings(app);
+        if let Err(reason) = voice_note::configured_vault(settings.voice_note_vault_path.as_deref())
+        {
+            warn!("Not starting a voice note: {reason}");
+            notices::raise(app, voice_note_failed(reason));
+            return;
+        }
+        start_recording_session(app, binding_id);
+    }
+
+    fn stop(&self, app: &AppHandle, binding_id: &str, _shortcut_str: &str) {
+        stop_and_process_voice_note(app, binding_id);
+    }
+}
+
+/// Recording stop for the voice-note action: transcribe, post-process, keep the
+/// result in history, then write it to the daily note for the moment the
+/// recording stopped.
+fn stop_and_process_voice_note(app: &AppHandle, binding_id: &str) {
+    // Prevent a slow microphone from emitting a ready event or start chime
+    // after the user has already requested stop.
+    app.state::<Arc<AudioRecordingManager>>()
+        .invalidate_recording_readiness();
+
+    shortcut::unregister_cancel_shortcut(app);
+
+    debug!("Voice-note stop requested for binding: {}", binding_id);
+
+    let stop_at = chrono::Local::now().naive_local();
+    let ah = app.clone();
+    let rm = Arc::clone(&app.state::<Arc<AudioRecordingManager>>());
+    let tm = Arc::clone(&app.state::<Arc<TranscriptionManager>>());
+    let hm = Arc::clone(&app.state::<Arc<HistoryManager>>());
+
+    set_tray_state(app, TrayIconState::Transcribing);
+    let style = get_settings(app).overlay_style;
+    let use_streaming_overlay = should_use_streaming_overlay(style, tm.is_streaming());
+    if use_streaming_overlay {
+        tm.emit_stream_working(StreamWorkKind::Transcribing);
+    } else {
+        show_transcribing_overlay(app);
+    }
+
+    rm.remove_mute();
+    play_feedback_sound(app, SoundType::Stop);
+
+    let binding_id = binding_id.to_string();
+    let cancel_generation = rm.cancel_generation();
+    // Taken before the task exists, and so before the next session can start.
+    let guard = FinishGuard::new(app, &tm);
+    let session = guard.session;
+    let capture = CaptureRelease(app.clone());
+
+    tauri::async_runtime::spawn(async move {
+        let pipeline_started = Instant::now();
+        let _guard = guard;
+
+        let StoppedCapture {
+            samples,
+            recording_length,
+            live,
+            ..
+        } = stop_capture(&rm, &tm, &binding_id, cancel_generation, capture).await;
+        let Some(samples) = samples else {
+            debug!("No samples retrieved from voice-note recording stop");
+            return;
+        };
+        if rm.was_cancelled_since(cancel_generation) {
+            debug!("Voice note cancelled after recording stop");
+            return;
+        }
+        if samples.is_empty() {
+            debug!("Voice-note recording produced no audio samples; skipping");
+            return;
+        }
+
+        let samples_for_wav = samples.clone();
+        let transcribe_started = Instant::now();
+        let transcription_result = transcribe_stopped_recording(&tm, samples, live).await;
+        let transcribe_elapsed = transcribe_started.elapsed();
+
+        if rm.was_cancelled_since(cancel_generation) {
+            debug!("Voice note cancelled after transcription");
+            return;
+        }
+        let Transcription {
+            text: transcription,
+            language,
+        } = match transcription_result {
+            Ok(transcription) => transcription,
+            Err(err) => {
+                error!("Voice-note transcription failed: {err}");
+                raise_for_session(&ah, session, voice_note_failed(err.to_string()));
+                // An empty entry keeps the recording, so it can be retried.
+                if let Some(file_name) = RecordingWav::start_saving(&hm, session, samples_for_wav)
+                    .finish()
+                    .await
+                {
+                    let post_process = get_settings(&ah).post_process_enabled;
+                    if let Err(save_err) =
+                        hm.save_entry(file_name, String::new(), post_process, None, None, None)
+                    {
+                        error!("Failed to save failed voice-note entry: {save_err}");
+                    }
+                }
+                return;
+            }
+        };
+        debug!(
+            "Voice-note transcript: '{}'",
+            utils::redact_text(&transcription)
+        );
+        if transcription.trim().is_empty() {
+            debug!("Voice note skipped: empty transcript");
+            return;
+        }
+
+        if owns_ui(session) {
+            show_processing_overlay(&ah);
+        }
+        let settings = get_settings(&ah);
+        let post_process = settings.post_process_enabled;
+        let post_process_started = Instant::now();
+        let post_process_settings = voice_note_post_process_settings(&settings);
+        let Some(processed) = complete_unless_cancelled(
+            process_transcription_with(&post_process_settings, &transcription, post_process),
+            || rm.was_cancelled_since(cancel_generation),
+        )
+        .await
+        else {
+            debug!("Voice note cancelled during post-processing");
+            return;
+        };
+        let post_process_elapsed = post_process_started.elapsed();
+
+        let typing_basis = crate::stats::TypingBasis {
+            recording_ms: recording_length.as_millis() as u64,
+            typed: crate::stats::TypedChars::count(&transcription)
+                .cheaper(crate::stats::TypedChars::count(&processed.final_text)),
+        };
+        let filler_removals = processed
+            .post_processed_text
+            .as_deref()
+            .and_then(|cleaned| crate::stats::habits::removed_fillers(&transcription, cleaned));
+
+        // History comes first: a note that can't be written is still kept there.
+        let post_processed = processed.post_processed_text.is_some();
+        let saved_wav = RecordingWav::start_saving(&hm, session, samples_for_wav)
+            .finish()
+            .await;
+        if let Some(file_name) = saved_wav {
+            if let Err(err) = hm.save_entry(
+                file_name,
+                transcription,
+                post_process,
+                processed.post_processed_text,
+                processed.post_process_prompt,
+                language,
+            ) {
+                error!("Failed to save voice-note history entry: {err}");
+            }
+        }
+
+        let output_started = Instant::now();
+        let char_count = processed.final_text.chars().count() as u64;
+        let write_result =
+            match voice_note::configured_vault(settings.voice_note_vault_path.as_deref()) {
+                Ok(vault) => {
+                    let section = settings.voice_note_section;
+                    let text = processed.final_text;
+                    tauri::async_runtime::spawn_blocking(move || {
+                        voice_note::append_to_daily_note(&vault, &section, &text, stop_at)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(format!("Voice note write task failed: {e}")))
+                }
+                Err(reason) => Err(reason),
+            };
+
+        match write_result {
+            Ok(path) => {
+                debug!("Voice note written to {}", path.display());
+                if owns_ui(session) {
+                    notices::clear(&ah, NoticeSource::Dictation);
+                    crate::overlay::show_overlay_saved(&ah);
+                }
+                PipelineTimings {
+                    started: pipeline_started,
+                    transcribe: transcribe_elapsed,
+                    post_process: post_process_elapsed,
+                    queued: Duration::ZERO,
+                    first_token: None,
+                    streamed: false,
+                    typing_basis: Some(typing_basis),
+                    filler_removals,
+                }
+                .record(
+                    &ah,
+                    crate::stats::DictationKind::Dictation,
+                    char_count,
+                    post_processed,
+                    output_started.elapsed(),
+                );
+                // The overlay stays on the confirmation: a note is the one result
+                // here with nothing else to show that it landed.
+                if processed.post_process_failed {
+                    notices::raise_without_overlay(
+                        &ah,
+                        Notice::new(NoticeCode::PostProcessFailed, NoticeSource::Dictation),
+                    );
+                }
+            }
+            Err(reason) => {
+                error!("Failed to write the voice note: {reason}");
+                raise_for_session(&ah, session, voice_note_failed(reason));
+            }
+        }
+    });
+}
+
 // Cancel Action
 struct CancelAction;
 
@@ -2501,6 +2773,10 @@ pub static ACTION_MAP: Lazy<HashMap<String, Arc<dyn ShortcutAction>>> = Lazy::ne
         Arc::new(VoiceCommandAction) as Arc<dyn ShortcutAction>,
     );
     map.insert(
+        "voice_note".to_string(),
+        Arc::new(VoiceNoteAction) as Arc<dyn ShortcutAction>,
+    );
+    map.insert(
         "cancel".to_string(),
         Arc::new(CancelAction) as Arc<dyn ShortcutAction>,
     );
@@ -2518,7 +2794,8 @@ mod tests {
         custom_words_glossary, is_blank_transcription, non_blank_post_processed_text, paste_tail,
         post_process_transcription, should_flush_stream_buffer, should_use_streaming_overlay,
         split_typeable, strip_invisible_chars, strip_markdown_emphasis, strip_think_blocks,
-        wrap_transcript, EmphasisFilter, PostProcessOutcome, TRANSCRIPT_GUARD,
+        voice_note_post_process_settings, wrap_transcript, EmphasisFilter, PostProcessOutcome,
+        TRANSCRIPT_GUARD,
     };
     use crate::settings::{get_default_settings, AppSettings, OverlayStyle};
     use std::future;
@@ -2889,6 +3166,20 @@ mod tests {
         assert!(!should_use_streaming_overlay(OverlayStyle::Live, false));
         assert!(!should_use_streaming_overlay(OverlayStyle::Minimal, true));
         assert!(!should_use_streaming_overlay(OverlayStyle::None, true));
+    }
+
+    #[test]
+    fn a_voice_note_never_reads_the_focused_window() {
+        let mut settings = get_default_settings();
+        settings.use_cursor_context = true;
+
+        let note_settings = voice_note_post_process_settings(&settings);
+
+        assert!(!note_settings.use_cursor_context);
+        assert!(
+            settings.use_cursor_context,
+            "the setting itself is untouched"
+        );
     }
 
     #[test]

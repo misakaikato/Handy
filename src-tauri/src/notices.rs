@@ -47,6 +47,7 @@ pub enum NoticeCode {
     ModelLoadFailed,
     PostProcessFailed,
     VoiceEditFailed,
+    VoiceNoteFailed,
     FileTranscriptionFailed,
     FilePostProcessFailed,
 }
@@ -61,6 +62,7 @@ impl NoticeCode {
             | Self::RecordingFailed
             | Self::ModelLoadFailed
             | Self::VoiceEditFailed
+            | Self::VoiceNoteFailed
             | Self::FileTranscriptionFailed => NoticeLevel::Error,
             Self::PostProcessFailed | Self::FilePostProcessFailed => NoticeLevel::Warning,
         }
@@ -77,6 +79,7 @@ impl NoticeCode {
             Self::ModelLoadFailed => &strings.model_load_failed_title,
             Self::PostProcessFailed => &strings.post_process_failed_title,
             Self::VoiceEditFailed => &strings.voice_edit_failed_title,
+            Self::VoiceNoteFailed => &strings.voice_note_failed_title,
             Self::FileTranscriptionFailed => &strings.file_transcription_failed_title,
             Self::FilePostProcessFailed => &strings.file_post_process_failed_title,
         }

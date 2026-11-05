@@ -1068,6 +1068,7 @@
     "postProcessFailed": "후처리가 완료되지 않아 받아쓰기 결과를 그대로 붙여넣었습니다.",
     "voiceEditFailedTitle": "음성 편집 실패",
     "voiceEditFailed": "선택한 텍스트는 변경되지 않았습니다. 후처리 제공자 설정과 handy.log에서 원인을 확인하세요.",
+    "voiceNoteFailedTitle": "음성 메모 실패",
     "filePostProcessFailedTitle": "후처리 없이 받아씀",
     "filePostProcessFailed": "후처리가 완료되지 않아 받아쓰기 결과를 그대로 저장했습니다.",
     "fileTranscriptionFailedTitle": "파일 음성 인식 실패",

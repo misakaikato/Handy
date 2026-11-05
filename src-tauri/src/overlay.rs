@@ -62,6 +62,10 @@ const LIVE_NOTICE_STATE: &str = "live_notice";
 /// How long a notice holds before the overlay fades it.
 const NOTICE_HOLD: Duration = Duration::from_secs(4);
 
+/// How long the voice-note confirmation holds before the overlay fades it.
+const SAVED_HOLD: Duration = Duration::from_millis(1200);
+const SAVED_STATE: &str = "saved";
+
 fn is_live_state(state: &str) -> bool {
     state == "streaming" || state == LIVE_NOTICE_STATE
 }
@@ -683,16 +687,39 @@ pub fn show_overlay_notice(app_handle: &AppHandle, notice: &Notice) {
     // On the main thread for the same reason as show_overlay_state.
     let _ = app_handle.run_on_main_thread(move || {
         let _ = handle.emit_to("recording_overlay", "overlay-notice", notice);
-        show_overlay_state_on_main(&handle, state);
+        show_held_state_on_main(&handle, state, NOTICE_HOLD);
+    });
+}
 
-        let generation = OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst);
-        OVERLAY_NOTICE_GENERATION.store(generation, Ordering::SeqCst);
-        std::thread::spawn(move || {
-            std::thread::sleep(NOTICE_HOLD);
-            if OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst) == generation {
-                hide_recording_overlay(&handle);
-            }
-        });
+/// Confirms a voice note landed, then fades after [`SAVED_HOLD`] unless something
+/// newer has shown. It counts as a notice: a pipeline finishing doesn't hide it.
+pub fn show_overlay_saved(app_handle: &AppHandle) {
+    if !OVERLAY_ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
+    OVERLAY_SESSION_SHOWING.store(false, Ordering::SeqCst);
+    OVERLAY_SESSION_LIVE.store(false, Ordering::SeqCst);
+
+    let handle = app_handle.clone();
+    // On the main thread for the same reason as show_overlay_state.
+    let _ = app_handle.run_on_main_thread(move || {
+        show_held_state_on_main(&handle, SAVED_STATE, SAVED_HOLD);
+    });
+}
+
+/// Shows a state that outlasts its session and hides it after `hold`, unless a
+/// newer show has replaced it by then.
+fn show_held_state_on_main(app_handle: &AppHandle, state: &str, hold: Duration) {
+    show_overlay_state_on_main(app_handle, state);
+
+    let generation = OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst);
+    OVERLAY_NOTICE_GENERATION.store(generation, Ordering::SeqCst);
+    let handle = app_handle.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(hold);
+        if OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst) == generation {
+            hide_recording_overlay(&handle);
+        }
     });
 }
 
@@ -708,7 +735,8 @@ pub fn is_session_showing() -> bool {
     OVERLAY_SESSION_SHOWING.load(Ordering::SeqCst)
 }
 
-/// Whether the overlay's latest show was a notice. The initial
+/// Whether the overlay's latest show was a notice or a voice-note confirmation.
+/// The initial
 /// `OVERLAY_NOTICE_GENERATION` matches no show generation, so this is false
 /// until one has been shown.
 pub fn is_notice_showing() -> bool {
@@ -771,8 +799,8 @@ fn update_overlay_position_on_main(app_handle: &AppHandle) {
 /// the instant it drained, well inside the 300 ms hide delay.
 static OVERLAY_SHOW_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-/// The show generation of the latest notice; it's on screen while this matches
-/// `OVERLAY_SHOW_GENERATION`.
+/// The show generation of the latest notice or voice-note confirmation; it's on
+/// screen while this matches `OVERLAY_SHOW_GENERATION`.
 static OVERLAY_NOTICE_GENERATION: AtomicU64 = AtomicU64::new(u64::MAX);
 
 /// Set while the overlay shows a recording or transcribing session.
@@ -868,6 +896,14 @@ pub fn emit_levels(app_handle: &AppHandle, levels: &[f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_saved_confirmation_is_compact() {
+        assert_eq!(
+            overlay_dimensions(SAVED_STATE),
+            (OVERLAY_WIDTH, OVERLAY_HEIGHT)
+        );
+    }
 
     #[test]
     fn a_notice_keeps_the_size_of_its_session() {

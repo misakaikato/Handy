@@ -665,6 +665,16 @@ pub struct AppSettings {
     /// User-defined phrase → command mappings, tried before the LLM fallback.
     #[serde(default)]
     pub voice_command_entries: Vec<VoiceCommandEntry>,
+    /// Enable the voice-note shortcut: dictate a thought and have it appended
+    /// to today's daily note instead of being pasted.
+    #[serde(default)]
+    pub voice_note_enabled: bool,
+    /// The Obsidian vault folder voice notes are written to.
+    #[serde(default)]
+    pub voice_note_vault_path: Option<String>,
+    /// The `###` section of the daily note that voice notes go under.
+    #[serde(default = "default_voice_note_section")]
+    pub voice_note_section: String,
 }
 
 fn default_model() -> String {
@@ -813,6 +823,10 @@ fn default_voice_command_fallback_llm() -> bool {
 
 fn default_voice_command_confirm() -> bool {
     true
+}
+
+pub fn default_voice_note_section() -> String {
+    "随手记".to_string()
 }
 
 /// Default modifier hold for the legacy paste chord: a little under the
@@ -1177,6 +1191,23 @@ pub fn get_default_settings() -> AppSettings {
         },
     );
 
+    // Voice note is off by default (voice_note_enabled); the binding only
+    // registers once the user turns the feature on.
+    #[cfg(target_os = "macos")]
+    let default_voice_note_shortcut = "option+shift+n";
+    #[cfg(not(target_os = "macos"))]
+    let default_voice_note_shortcut = "ctrl+shift+n";
+    bindings.insert(
+        "voice_note".to_string(),
+        ShortcutBinding {
+            id: "voice_note".to_string(),
+            name: "Voice Note".to_string(),
+            description: "Appends a dictated note to today's daily note.".to_string(),
+            default_binding: default_voice_note_shortcut.to_string(),
+            current_binding: default_voice_note_shortcut.to_string(),
+        },
+    );
+
     AppSettings {
         settings_schema_version: default_settings_schema_version(),
         bindings,
@@ -1260,6 +1291,9 @@ pub fn get_default_settings() -> AppSettings {
         voice_command_fallback_llm: default_voice_command_fallback_llm(),
         voice_command_confirm: default_voice_command_confirm(),
         voice_command_entries: Vec::new(),
+        voice_note_enabled: false,
+        voice_note_vault_path: None,
+        voice_note_section: default_voice_note_section(),
     }
 }
 

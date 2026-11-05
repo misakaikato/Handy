@@ -43,6 +43,10 @@ const NOTICE_DISPLAY: Record<NoticeCode, NoticeDisplay> = {
     title: "errors.voiceEditFailedTitle",
     explanation: (t) => t("errors.voiceEditFailed"),
   },
+  VoiceNoteFailed: {
+    title: "errors.voiceNoteFailedTitle",
+    explanation: (t) => t("errors.voiceNoteFailed"),
+  },
   FileTranscriptionFailed: {
     title: "errors.fileTranscriptionFailedTitle",
   },

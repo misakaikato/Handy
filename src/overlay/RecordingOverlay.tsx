@@ -22,7 +22,8 @@ type OverlayState =
   | "transcribing"
   | "processing"
   | "notice"
-  | "live_notice";
+  | "live_notice"
+  | "saved";
 
 const isNoticeState = (state: OverlayState) =>
   state === "notice" || state === "live_notice";
@@ -270,7 +271,9 @@ const RecordingOverlay: React.FC = () => {
     );
   }, [noticeTitle, isVisible]);
 
-  if (!isVisible && !shownNotice) return null;
+  // A confirmation also keeps rendering while it fades.
+  const saved = state === "saved";
+  if (!isVisible && !shownNotice && !saved) return null;
 
   // Re-pin when the user is within ~a line of the bottom; unpin otherwise.
   const handleStreamScroll = () => {
@@ -354,6 +357,24 @@ const RecordingOverlay: React.FC = () => {
         {backlog > 0 && <span className="squeue-count">+{backlog}</span>}
         {showCancel && cancelBtn}
       </div>
+    </div>
+  );
+  const savedRow = (
+    <div className="sbase">
+      <div className="sbase-l">
+        <svg className="ssaved-check" viewBox="0 0 16 16" aria-hidden="true">
+          <path
+            d="M3 8.5 L6.5 12 L13 4.5"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </div>
+      <span className="swork-label">{t("overlay.noteSaved")}</span>
+      <div className="sbase-r" />
     </div>
   );
   // A wider listening pill makes room for the backlog; none looks as always.
@@ -465,17 +486,19 @@ const RecordingOverlay: React.FC = () => {
     >
       {noticeProbe}
       <div
-        className={`scard compact ${working && isVisible ? "cworking" : ""} ${noticeClass} ${
-          !working && !shownNotice ? queuedClass : ""
-        }`}
+        className={`scard compact ${working && isVisible ? "cworking" : ""} ${
+          saved ? "csaved" : ""
+        } ${noticeClass} ${!working && !saved && !shownNotice ? queuedClass : ""}`}
         style={shownNotice ? { width: noticeWidth } : undefined}
         onClick={dismissNotice}
       >
         {shownNotice
           ? noticeRow
-          : working
-            ? workingRow(workLabel, true)
-            : listeningRow(false, true)}
+          : saved
+            ? savedRow
+            : working
+              ? workingRow(workLabel, true)
+              : listeningRow(false, true)}
       </div>
     </div>
   );

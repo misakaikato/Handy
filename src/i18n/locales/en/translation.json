@@ -353,6 +353,10 @@
           "voice_edit": {
             "name": "Voice Edit Shortcut",
             "description": "Rewrites the selected text in the focused app from a dictated instruction."
+          },
+          "voice_note": {
+            "name": "Voice Note Shortcut",
+            "description": "Appends a dictated note to today's daily note."
           }
         },
         "errors": {
@@ -477,7 +481,8 @@
         "transcription": "Transcription",
         "history": "History",
         "experimental": "Experimental",
-        "voiceCommand": "Voice Command"
+        "voiceCommand": "Voice Command",
+        "voiceNote": "Voice Note"
       },
       "experimentalToggle": {
         "label": "Experimental Features",
@@ -666,6 +671,24 @@
       "cursorContextChars": {
         "title": "Cursor Context Length",
         "description": "Maximum number of characters read before and after the cursor, each side."
+      },
+      "voiceNote": {
+        "title": "Voice Notes",
+        "description": "Adds a shortcut that records like normal dictation, then appends the text to today's Obsidian daily note instead of pasting it. The cursor and clipboard are left alone. Saying \"待办\" first turns the note into a task.",
+        "shortcut": {
+          "title": "Voice Note Shortcut",
+          "description": "Press to record a note by voice, using the same push-to-talk/toggle behavior as dictation."
+        },
+        "vault": {
+          "title": "Obsidian Vault",
+          "description": "The vault folder notes are written to. The daily note's location and template come from the vault's Daily notes settings.",
+          "placeholder": "Vault folder",
+          "choose": "Choose Folder"
+        },
+        "section": {
+          "title": "Daily Note Section",
+          "description": "The level 3 heading notes go under. It's added at the end of the daily note if it isn't there yet."
+        }
       },
       "voiceCommand": {
         "title": "Voice Commands",
@@ -1191,6 +1214,8 @@
     "postProcessFailed": "Post Process didn't finish, so the transcript was pasted as is.",
     "voiceEditFailedTitle": "Voice Edit Failed",
     "voiceEditFailed": "The selected text was left unchanged. Check the post-processing provider settings and handy.log for the reason.",
+    "voiceNoteFailedTitle": "Voice Note Failed",
+    "voiceNoteFailed": "Nothing was added to your daily note. Anything transcribed is still in History.",
     "filePostProcessFailedTitle": "Transcribed Without Post-Processing",
     "filePostProcessFailed": "Post Process didn't finish, so the transcript was saved as is.",
     "fileTranscriptionFailedTitle": "File Transcription Failed",
@@ -1220,7 +1245,8 @@
     "transcribing": "Transcribing...",
     "processing": "Processing...",
     "loadingModel": "Loading model...",
-    "backlog": "{{count}} processing"
+    "backlog": "{{count}} processing",
+    "noteSaved": "Saved to daily note"
   },
   "secureInput": {
     "blockedWithCulprit_one": "{{name}} may be blocking 1 shortcut",

@@ -441,6 +441,10 @@ pub fn init_shortcuts(app: &AppHandle) -> Result<(), String> {
         if id == "voice_command" && !user_settings.voice_command_enabled {
             continue;
         }
+        // Skip the voice-note shortcut when the feature is disabled
+        if id == "voice_note" && !user_settings.voice_note_enabled {
+            continue;
+        }
 
         let binding = user_settings
             .bindings

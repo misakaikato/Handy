@@ -174,6 +174,12 @@ const settingUpdaters: {
     commands.changeVoiceCommandConfirmSetting(value as boolean),
   voice_command_entries: (value) =>
     commands.updateVoiceCommandEntries(value as VoiceCommandEntry[]),
+  voice_note_enabled: (value) =>
+    commands.changeVoiceNoteEnabledSetting(value as boolean),
+  voice_note_vault_path: (value) =>
+    commands.changeVoiceNoteVaultPathSetting(value as string | null),
+  voice_note_section: (value) =>
+    commands.changeVoiceNoteSectionSetting(value as string),
   word_correction_threshold: (value) =>
     commands.changeWordCorrectionThresholdSetting(value as number),
   paste_delay_ms: (value) =>
