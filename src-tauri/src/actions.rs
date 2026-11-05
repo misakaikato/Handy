@@ -107,7 +107,7 @@ impl FinishGuard {
         Self {
             app: app.clone(),
             tm: Arc::clone(tm),
-            session: pipeline_ui::begin_pipeline(),
+            session: pipeline_ui::begin_pipeline(app),
         }
     }
 }
@@ -1502,7 +1502,7 @@ fn start_recording_session(app: &AppHandle, binding_id: &str) {
         }
 
         let binding_id = binding_id.to_string();
-        pipeline_ui::begin_session();
+        pipeline_ui::begin_session(app);
         let tray_started = Instant::now();
         set_tray_state(app, TrayIconState::Recording);
         let tray_elapsed = tray_started.elapsed();

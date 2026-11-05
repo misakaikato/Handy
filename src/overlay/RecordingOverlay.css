@@ -20,7 +20,7 @@
 
   /* Card geometry — single source of truth for the visible overlay sizes. The
      native overlay window (overlay.rs) is sized from these: it must be at least
-     the card's max footprint (--ov-work-w for compact, --ov-open-w for Live),
+     the card's max footprint (--ov-queue-w for compact, --ov-open-w for Live),
      since the card is anchored flush to the screen edge in CSS. Keep overlay.rs
      in sync when these change. */
   --ov-rest-w: 172px; /* resting compact pill (minimal, recording) -- roomy enough
@@ -28,6 +28,7 @@
   --ov-pill-w: 184px; /* base width / Live pill before it opens or collapses */
   --ov-work-w: 216px; /* working pill (transcribing / polishing) -- wide enough to
                          center longer labels; shared by Live (collapsed) + minimal */
+  --ov-queue-w: 240px; /* listening pill with dictations still processing ahead */
   --ov-open-w: 392px; /* Live panel, expanded */
   --ov-base-h: 40px; /* control-row height (.sbase) */
   --ov-cap-max-h: 64px; /* max height of the scrolling live-text region */
@@ -158,6 +159,40 @@
 }
 .scard.compact.cworking {
   width: var(--ov-work-w);
+}
+
+/* Dictations still processing ahead of this recording: a wider pill, in both forms. */
+.scard.queued:not(.open) {
+  width: var(--ov-queue-w);
+}
+/* The label needs more than a centered waveform's side column leaves it, so the
+   row runs left to right here, with the cancel button still at the far end. */
+.scard.queued:not(.open) .sbase {
+  grid-template-columns: auto auto minmax(22px, 1fr);
+  column-gap: 9px;
+}
+.squeue {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.squeue .sspinner {
+  width: 10px;
+  height: 10px;
+  border-width: 1.5px;
+}
+.squeue-label {
+  font-size: 11px;
+  color: var(--s-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.squeue-count {
+  font-size: 11px;
+  color: var(--s-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Notice: badge and title, in the pill and the Live panel. */

@@ -80,6 +80,8 @@ const RecordingOverlay: React.FC = () => {
   // while overflowing, so the resting first line stays crisp flush under the pill.
   const [overflowing, setOverflowing] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
+  // Dictations still in flight besides the one on display.
+  const [backlog, setBacklog] = useState(0);
   const [noticeWidth, setNoticeWidth] = useState<number>();
   const noticeProbeRef = useRef<HTMLSpanElement>(null);
   const fadeTimerRef = useRef<ReturnType<typeof setTimeout>>();
@@ -98,6 +100,10 @@ const RecordingOverlay: React.FC = () => {
         clearTimeout(fadeTimerRef.current);
         setNotice(event.payload);
       });
+
+      const unlistenBacklog = await listen<number>("overlay-backlog", (event) =>
+        setBacklog(event.payload),
+      );
 
       const unlistenShow = await listen("show-overlay", async (event) => {
         const overlayState = event.payload as OverlayState;
@@ -205,6 +211,7 @@ const RecordingOverlay: React.FC = () => {
 
       return () => {
         unlistenNotice();
+        unlistenBacklog();
         unlistenShow();
         unlistenHide();
         unlistenReady();
@@ -310,12 +317,22 @@ const RecordingOverlay: React.FC = () => {
     </button>
   );
 
-  // dot (left) | waveform (center) | timer + cancel (right) — same structure for
-  // pill & panel, so the Live morph is a pure width change.
+  // dot, or what's still processing ahead (left) | waveform (center) | timer +
+  // cancel (right) — same structure for pill & panel, so the Live morph is a pure
+  // width change.
   const listeningRow = (showTimer: boolean, showCancel: boolean) => (
     <div className="sbase">
       <div className="sbase-l">
-        <span className={`sdot ${captureReady ? "ready" : "arming"}`} />
+        {backlog > 0 ? (
+          <span className="squeue">
+            <span className="sspinner" />
+            <span className="squeue-label">
+              {t("overlay.backlog", { count: backlog })}
+            </span>
+          </span>
+        ) : (
+          <span className={`sdot ${captureReady ? "ready" : "arming"}`} />
+        )}
       </div>
       {waveform}
       <div className="sbase-r">
@@ -333,9 +350,14 @@ const RecordingOverlay: React.FC = () => {
         <span className="sspinner" />
       </div>
       <span className="swork-label">{label}</span>
-      <div className="sbase-r">{showCancel && cancelBtn}</div>
+      <div className="sbase-r">
+        {backlog > 0 && <span className="squeue-count">+{backlog}</span>}
+        {showCancel && cancelBtn}
+      </div>
     </div>
   );
+  // A wider listening pill makes room for the backlog; none looks as always.
+  const queuedClass = backlog > 0 ? "queued" : "";
 
   const noticeRow = (
     <div className="sbase snotice">
@@ -383,7 +405,7 @@ const RecordingOverlay: React.FC = () => {
           key={session}
           className={`scard ${open ? "open" : ""} ${collapsed ? "working" : ""} ${
             isVisible ? "" : "leaving"
-          } ${noticeClass}`}
+          } ${noticeClass} ${!working && !liveNotice ? queuedClass : ""}`}
           style={liveNotice && !open ? { width: noticeWidth } : undefined}
           onClick={dismissNotice}
         >
@@ -443,7 +465,9 @@ const RecordingOverlay: React.FC = () => {
     >
       {noticeProbe}
       <div
-        className={`scard compact ${working && isVisible ? "cworking" : ""} ${noticeClass}`}
+        className={`scard compact ${working && isVisible ? "cworking" : ""} ${noticeClass} ${
+          !working && !shownNotice ? queuedClass : ""
+        }`}
         style={shownNotice ? { width: noticeWidth } : undefined}
         onClick={dismissNotice}
       >

@@ -15,6 +15,8 @@ struct PipelineUi {
     session: u64,
     /// The newest session is still recording or processing.
     owner_alive: bool,
+    /// The newest session stopped recording, so it counts among `pipelines`.
+    owner_in_pipeline: bool,
     pipelines: usize,
     /// After a global cancel, pipelines winding down don't show as working.
     cancelled: bool,
@@ -32,13 +34,27 @@ impl PipelineUi {
     fn begin_session(&mut self) -> u64 {
         self.session += 1;
         self.owner_alive = true;
+        self.owner_in_pipeline = false;
         self.cancelled = false;
         self.session
     }
 
     fn begin_pipeline(&mut self) -> u64 {
         self.pipelines += 1;
+        self.owner_in_pipeline = true;
         self.session
+    }
+
+    /// Dictations still in flight besides the one the overlay is showing: all
+    /// of them during a recording, and otherwise all but the one on display.
+    fn backlog(&self) -> usize {
+        if self.cancelled {
+            0
+        } else if self.owner_alive && !self.owner_in_pipeline {
+            self.pipelines
+        } else {
+            self.pipelines.saturating_sub(1)
+        }
     }
 
     fn abandon_session(&mut self) -> UiSettle {
@@ -110,19 +126,26 @@ fn apply(app: &AppHandle, settle: UiSettle) {
 }
 
 /// A new recording takes over the overlay and tray; returns its session.
-pub fn begin_session() -> u64 {
-    lock_ui().begin_session()
+pub fn begin_session(app: &AppHandle) -> u64 {
+    let mut ui = lock_ui();
+    let session = ui.begin_session();
+    overlay::emit_backlog(app, ui.backlog());
+    session
 }
 
 /// A recording stopped and its pipeline began; returns the session it belongs to.
-pub fn begin_pipeline() -> u64 {
-    lock_ui().begin_pipeline()
+pub fn begin_pipeline(app: &AppHandle) -> u64 {
+    let mut ui = lock_ui();
+    let session = ui.begin_pipeline();
+    overlay::emit_backlog(app, ui.backlog());
+    session
 }
 
 /// The current recording was dropped or failed to start.
 pub fn abandon_session(app: &AppHandle) {
     let mut ui = lock_ui();
     let settle = ui.abandon_session();
+    overlay::emit_backlog(app, ui.backlog());
     apply(app, settle);
 }
 
@@ -130,6 +153,7 @@ pub fn abandon_session(app: &AppHandle) {
 pub fn end_pipeline(app: &AppHandle, session: u64) {
     let mut ui = lock_ui();
     let settle = ui.end_pipeline(session);
+    overlay::emit_backlog(app, ui.backlog());
     apply(app, settle);
 }
 
@@ -137,6 +161,7 @@ pub fn end_pipeline(app: &AppHandle, session: u64) {
 pub fn cancel_all(app: &AppHandle) {
     let mut ui = lock_ui();
     ui.cancel_all();
+    overlay::emit_backlog(app, ui.backlog());
     set_tray_state(app, TrayIconState::Idle);
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || utils::hide_recording_overlay(&handle));
@@ -262,5 +287,71 @@ mod tests {
         ui.cancel_all();
 
         assert!(!ui.owns_ui(a));
+    }
+
+    #[test]
+    fn first_recording_has_no_backlog() {
+        let mut ui = PipelineUi::default();
+        ui.begin_session();
+        assert_eq!(ui.backlog(), 0);
+
+        ui.begin_pipeline();
+        assert_eq!(ui.backlog(), 0, "its own pipeline is the one on display");
+    }
+
+    #[test]
+    fn recording_counts_every_pipeline_ahead_of_it() {
+        let mut ui = PipelineUi::default();
+        let a = ui.begin_session();
+        ui.begin_pipeline();
+        ui.begin_session();
+        assert_eq!(ui.backlog(), 1);
+
+        ui.begin_pipeline();
+        ui.begin_session();
+        assert_eq!(ui.backlog(), 2);
+
+        ui.end_pipeline(a);
+        assert_eq!(ui.backlog(), 1);
+    }
+
+    #[test]
+    fn stopped_recording_stops_counting_itself() {
+        let mut ui = PipelineUi::default();
+        let a = ui.begin_session();
+        ui.begin_pipeline();
+        let b = ui.begin_session();
+        ui.begin_pipeline();
+        assert_eq!(ui.backlog(), 1);
+
+        ui.end_pipeline(a);
+        assert_eq!(ui.backlog(), 0);
+        ui.end_pipeline(b);
+        assert_eq!(ui.backlog(), 0);
+    }
+
+    #[test]
+    fn abandoned_recording_leaves_only_what_shows_as_working() {
+        let mut ui = PipelineUi::default();
+        ui.begin_session();
+        ui.begin_pipeline();
+        ui.begin_session();
+        assert_eq!(ui.backlog(), 1);
+
+        ui.abandon_session();
+        assert_eq!(ui.backlog(), 0, "the pill itself shows the one left");
+    }
+
+    #[test]
+    fn cancel_all_clears_the_backlog() {
+        let mut ui = PipelineUi::default();
+        ui.begin_session();
+        ui.begin_pipeline();
+        ui.begin_session();
+        ui.begin_pipeline();
+
+        ui.cancel_all();
+
+        assert_eq!(ui.backlog(), 0);
     }
 }

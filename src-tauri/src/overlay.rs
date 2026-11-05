@@ -45,8 +45,9 @@ tauri_panel! {
 // scale (see windows_text_scale_factor), which WebView2 applies as a zoom.
 //
 // Compact overlay (Minimal / transcribing / processing): the 40h pill animates
-// width from 172 (--ov-rest-w) to 216 (--ov-work-w) and expands from center, so
-// the window must fit the widest state plus a little slack. The longest notice
+// width from 172 (--ov-rest-w) to 216 (--ov-work-w), or 240 (--ov-queue-w) with
+// dictations processing ahead, and expands from center, so the window must fit
+// the widest state plus a little slack. The longest notice
 // titles need nearly all of it.
 const OVERLAY_WIDTH: f64 = 266.0;
 const OVERLAY_HEIGHT: f64 = 50.0;
@@ -631,6 +632,18 @@ pub fn emit_recording_ready(app_handle: &AppHandle) {
     let handle = app_handle.clone();
     let _ = app_handle.run_on_main_thread(move || {
         let _ = handle.emit_to("recording_overlay", "recording-ready", ());
+    });
+}
+
+/// Tells the overlay how many dictations are in flight besides the one it shows.
+/// Queued on the main thread, in order with the overlay's show and hide.
+pub fn emit_backlog(app_handle: &AppHandle, backlog: usize) {
+    if !OVERLAY_ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
+    let handle = app_handle.clone();
+    let _ = app_handle.run_on_main_thread(move || {
+        let _ = handle.emit_to("recording_overlay", "overlay-backlog", backlog);
     });
 }
 
