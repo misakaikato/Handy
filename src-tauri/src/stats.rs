@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::BTreeMap;
 
+pub mod badges;
 pub mod habits;
 
 /// Assumed typing speed for Chinese, Japanese and Korean text. Together with

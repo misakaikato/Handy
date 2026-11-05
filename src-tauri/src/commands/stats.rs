@@ -2,7 +2,7 @@
 //! words, and CSV export of the raw metric rows.
 
 use crate::managers::history::HistoryManager;
-use crate::stats::{self, LearnedWordEvent, StatsSummary};
+use crate::stats::{self, badges::Badge, LearnedWordEvent, StatsSummary};
 use chrono::Local;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
@@ -24,6 +24,18 @@ pub async fn get_dictation_stats(
         .get_metrics_since(since)
         .map_err(|e| e.to_string())?;
     Ok(stats::summarize(&metrics, range_days, today))
+}
+
+/// Every achievement badge, unlocked or not, from all recorded metrics.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_badges(
+    history_manager: State<'_, Arc<HistoryManager>>,
+) -> Result<Vec<Badge>, String> {
+    let metrics = history_manager
+        .get_all_metrics()
+        .map_err(|e| e.to_string())?;
+    Ok(stats::badges::badges(&metrics))
 }
 
 /// The most recent words learned from user corrections (not undone).

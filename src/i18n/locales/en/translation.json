@@ -1101,6 +1101,37 @@
         "notCompared": "Not counted, because they had no post-processing, were rewritten too heavily to compare, or are older: {{count}}",
         "nothingToCompare": "Nothing to compare in this period yet. Filler words are only counted when post-processing cleans up a dictation."
       },
+      "badges": {
+        "title": "Badges",
+        "description": "All time, worked out from your dictation stats. They follow those stats if the stats are removed.",
+        "unlocked": "Unlocked",
+        "items": {
+          "week_streak": {
+            "title": "On a Roll",
+            "description": "Dictate {{target}} days in a row"
+          },
+          "hundred_thousand_chars": {
+            "title": "Novelist",
+            "description": "Dictate {{target}} characters"
+          },
+          "thousand_dictations": {
+            "title": "Regular",
+            "description": "Use your voice {{target}} times"
+          },
+          "night_owl": {
+            "title": "Night Owl",
+            "description": "Dictate {{target}} times in the small hours"
+          },
+          "clean_talker": {
+            "title": "Clean Talker",
+            "description": "{{target}} longer dictations without a filler word"
+          },
+          "hour_saved": {
+            "title": "Time Back",
+            "description": "Save {{target}} minutes of typing"
+          }
+        }
+      },
       "heatmap": {
         "title": "Past year",
         "empty": "No dictations in the past year.",

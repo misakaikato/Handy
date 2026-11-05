@@ -1100,6 +1100,37 @@
         "notCompared": "未计入（没开后处理、改写幅度太大或是早期记录）：{{count}} 次",
         "nothingToCompare": "这段时间还没有可对比的听写。只有后处理整理过的听写才能统计口头禅。"
       },
+      "badges": {
+        "title": "徽章",
+        "description": "累计成绩，由听写统计现算；统计数据被清除后会随之变化。",
+        "unlocked": "已解锁",
+        "items": {
+          "week_streak": {
+            "title": "势如破竹",
+            "description": "连续 {{target}} 天都有口述"
+          },
+          "hundred_thousand_chars": {
+            "title": "著作等身",
+            "description": "累计口述 {{target}} 字"
+          },
+          "thousand_dictations": {
+            "title": "常客",
+            "description": "累计口述 {{target}} 次"
+          },
+          "night_owl": {
+            "title": "深夜口述达人",
+            "description": "在凌晨口述 {{target}} 次"
+          },
+          "clean_talker": {
+            "title": "字字干净",
+            "description": "{{target}} 次较长的听写没有一个口头禅"
+          },
+          "hour_saved": {
+            "title": "省下一小时",
+            "description": "累计节约 {{target}} 分钟打字时间"
+          }
+        }
+      },
       "heatmap": {
         "title": "过去一年",
         "empty": "过去一年还没有听写记录。",

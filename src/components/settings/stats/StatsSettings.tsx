@@ -5,6 +5,7 @@ import { notify } from "@/stores/noticeStore";
 import {
   commands,
   events,
+  type Badge,
   type DailyStat,
   type LearnedWordEvent,
   type StatsSummary,
@@ -13,6 +14,7 @@ import { Button } from "../../ui/Button";
 import { SettingsGroup } from "../../ui/SettingsGroup";
 import { DailyChart } from "./DailyChart";
 import { ActivityHeatmap } from "./ActivityHeatmap";
+import { Badges } from "./Badges";
 import { SpeechHabits } from "./SpeechHabits";
 import { StatCard } from "./StatCard";
 
@@ -62,6 +64,7 @@ export const StatsSettings: React.FC = () => {
   const [learnedWords, setLearnedWords] = useState<LearnedWordEvent[] | null>(
     null,
   );
+  const [badges, setBadges] = useState<Badge[] | null>(null);
   const [loadError, setLoadError] = useState(false);
 
   const fmt = numberFormatter(i18n.language);
@@ -69,19 +72,21 @@ export const StatsSettings: React.FC = () => {
   const load = useCallback(async () => {
     setLoadError(false);
     try {
-      const [today, week, month, year, learned] = await Promise.all([
+      const [today, week, month, year, learned, earned] = await Promise.all([
         commands.getDictationStats(1),
         commands.getDictationStats(7),
         commands.getDictationStats(30),
         commands.getDictationStats(365),
         commands.getRecentLearnedWords(LEARNED_WORDS_LIMIT),
+        commands.getBadges(),
       ]);
       if (
         today.status !== "ok" ||
         week.status !== "ok" ||
         month.status !== "ok" ||
         year.status !== "ok" ||
-        learned.status !== "ok"
+        learned.status !== "ok" ||
+        earned.status !== "ok"
       ) {
         throw new Error("stats command failed");
       }
@@ -92,6 +97,7 @@ export const StatsSettings: React.FC = () => {
       });
       setYearDaily(year.data.daily);
       setLearnedWords(learned.data);
+      setBadges(earned.data);
     } catch (error) {
       console.error("Failed to load stats:", error);
       setLoadError(true);
@@ -328,6 +334,8 @@ export const StatsSettings: React.FC = () => {
           </SettingsGroup>
         </>
       )}
+
+      {badges && <Badges badges={badges} />}
 
       <SettingsGroup title={t("settings.stats.heatmap.title")}>
         {yearDaily ? (

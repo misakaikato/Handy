@@ -1235,6 +1235,17 @@ async getDictationStats(rangeDays: number) : Promise<Result<StatsSummary, string
 }
 },
 /**
+ * Every achievement badge, unlocked or not, from all recorded metrics.
+ */
+async getBadges() : Promise<Result<Badge[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_badges") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * The most recent words learned from user corrections (not undone).
  */
 async getRecentLearnedWords(limit: number | null) : Promise<Result<LearnedWordEvent[], string>> {
@@ -1509,6 +1520,12 @@ export type AutoUnavailableReason =
  */
 { kind: "no_match" }
 export type AvailableAccelerators = { transcribe: string[]; gpu_devices: GpuDeviceOption[] }
+export type Badge = { id: BadgeId; 
+/**
+ * How far along, stopping at `target`.
+ */
+progress: number; target: number; unlocked: boolean }
+export type BadgeId = "week_streak" | "hundred_thousand_chars" | "thousand_dictations" | "night_owl" | "clean_talker" | "hour_saved"
 export type BindingResponse = { success: boolean; binding: ShortcutBinding | null; error: string | null }
 /**
  * Script applied to Mandarin and Cantonese output. Traditional carries its region
