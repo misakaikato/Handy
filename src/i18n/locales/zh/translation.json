@@ -1083,6 +1083,12 @@
         "voiceEdit": "圈选改写 {{count}} 次",
         "voiceCommand": "语音命令 {{count}} 次"
       },
+      "timeSaved": {
+        "label": "节约打字时间（估算）",
+        "breakdown": "手打约需 {{typing}}，实际录音和处理用时 {{spent}}。",
+        "basis": "按每分钟打 {{cjk}} 个中日韩文字或 {{other}} 个其他字符估算，只统计普通听写。",
+        "uncounted": "未计入的早期听写（当时没有记录录音时长）：{{count}} 次"
+      },
       "heatmap": {
         "title": "过去一年",
         "empty": "过去一年还没有听写记录。",

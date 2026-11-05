@@ -12,6 +12,13 @@ use chrono::{DateTime, Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+/// Assumed typing speed for Chinese, Japanese and Korean text. Together with
+/// [`TYPING_OTHER_CHARS_PER_MINUTE`] it sits at the quick end of ordinary typing,
+/// so the time-saved estimate errs low.
+pub const TYPING_CJK_CHARS_PER_MINUTE: u32 = 80;
+/// Assumed typing speed for everything else: about 50 words per minute.
+pub const TYPING_OTHER_CHARS_PER_MINUTE: u32 = 250;
+
 /// What the user invoked with this recording. Plain dictations, voice
 /// edits (rewrite the selected text per a spoken instruction) and voice
 /// commands (speech turned into a shell command) are counted separately on
@@ -46,6 +53,64 @@ impl DictationKind {
     }
 }
 
+/// How much typing a text would take, split by how fast each part is typed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TypedChars {
+    pub cjk: u64,
+    pub other: u64,
+}
+
+impl TypedChars {
+    pub fn count(text: &str) -> Self {
+        let cjk = text.chars().filter(|c| is_cjk(*c)).count() as u64;
+        Self {
+            cjk,
+            other: text.chars().count() as u64 - cjk,
+        }
+    }
+
+    /// Estimated time to type this many characters.
+    pub fn typing_ms(self) -> u64 {
+        self.cjk * 60_000 / TYPING_CJK_CHARS_PER_MINUTE as u64
+            + self.other * 60_000 / TYPING_OTHER_CHARS_PER_MINUTE as u64
+    }
+
+    /// Whichever takes less time to type. A rewrite can turn a few spoken words
+    /// into a long text or a translation, and only the shorter of the two is
+    /// typing the user was really spared.
+    pub fn cheaper(self, other: Self) -> Self {
+        if other.typing_ms() < self.typing_ms() {
+            other
+        } else {
+            self
+        }
+    }
+}
+
+/// Ideographs, kana and hangul. Punctuation, even full-width, is one keystroke
+/// and is typed at the speed of everything else.
+fn is_cjk(c: char) -> bool {
+    matches!(c,
+        '\u{2E80}'..='\u{2FDF}'
+            | '\u{3040}'..='\u{30FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{AC00}'..='\u{D7AF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{FF66}'..='\u{FF9D}'
+            | '\u{20000}'..='\u{323AF}')
+}
+
+/// What a plain dictation's time-saved estimate is worked out from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TypingBasis {
+    /// How long the microphone was recording. This is clock time, not the
+    /// sample count: voice activity detection drops the pauses from the
+    /// samples, and leaving them out would overstate the time saved.
+    pub recording_ms: u64,
+    pub typed: TypedChars,
+}
+
 /// One completed dictation, as persisted in `dictation_metrics`.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct DictationMetric {
@@ -71,6 +136,8 @@ pub struct DictationMetric {
     pub streamed: bool,
     /// Whether post-processing was requested for this dictation.
     pub post_processed: bool,
+    /// Only plain dictations have one, and not those recorded before it existed.
+    pub typing_basis: Option<TypingBasis>,
 }
 
 /// Average and percentile latencies of one pipeline stage.
@@ -93,6 +160,23 @@ pub struct DailyStat {
     pub avg_total_ms: f64,
 }
 
+/// Typing time plain dictations saved compared with typing the same text.
+#[derive(Clone, Copy, Debug, Serialize, Type)]
+pub struct TimeSavedStats {
+    /// Typing time minus time spent, across every counted dictation. Never
+    /// below zero.
+    pub saved_ms: u64,
+    /// Estimated time to type what the counted dictations produced.
+    pub typing_ms: u64,
+    /// Time the counted dictations took: recording plus processing.
+    pub spent_ms: u64,
+    pub counted: u64,
+    /// Plain dictations recorded before their recording length was tracked.
+    pub uncounted: u64,
+    pub cjk_chars_per_minute: u32,
+    pub other_chars_per_minute: u32,
+}
+
 /// Everything the Stats page shows for one range.
 #[derive(Clone, Debug, Serialize, Type)]
 pub struct StatsSummary {
@@ -111,6 +195,7 @@ pub struct StatsSummary {
     pub first_token: StageStats,
     pub output: StageStats,
     pub total: StageStats,
+    pub time_saved: TimeSavedStats,
     /// One bucket per day of the range, oldest first (empty days included).
     pub daily: Vec<DailyStat>,
 }
@@ -160,10 +245,15 @@ fn stage_stats(values: Vec<u64>) -> StageStats {
     }
 }
 
+/// A unix timestamp in the user's timezone.
+fn local_time(timestamp: i64) -> Option<DateTime<Local>> {
+    DateTime::from_timestamp(timestamp, 0).map(|utc| utc.with_timezone(&Local))
+}
+
 /// Local calendar date (`YYYY-MM-DD`) of a unix timestamp.
 pub fn local_date_string(timestamp: i64) -> String {
-    DateTime::from_timestamp(timestamp, 0)
-        .map(|utc| utc.with_timezone(&Local).date_naive().to_string())
+    local_time(timestamp)
+        .map(|local| local.date_naive().to_string())
         .unwrap_or_default()
 }
 
@@ -185,6 +275,33 @@ fn pick_values<'a>(
     f: impl Fn(&'a DictationMetric) -> u64,
 ) -> Vec<u64> {
     in_range.iter().map(|m| f(m)).collect()
+}
+
+/// Adds up the whole set before flooring at zero: flooring each dictation would
+/// keep the wins and drop the losses, such as a short word that was quicker to
+/// type, and overstate the result.
+fn time_saved<'a>(metrics: impl Iterator<Item = &'a DictationMetric>) -> TimeSavedStats {
+    let mut stats = TimeSavedStats {
+        saved_ms: 0,
+        typing_ms: 0,
+        spent_ms: 0,
+        counted: 0,
+        uncounted: 0,
+        cjk_chars_per_minute: TYPING_CJK_CHARS_PER_MINUTE,
+        other_chars_per_minute: TYPING_OTHER_CHARS_PER_MINUTE,
+    };
+    for metric in metrics.filter(|m| m.kind == DictationKind::Dictation) {
+        match metric.typing_basis {
+            Some(basis) => {
+                stats.counted += 1;
+                stats.typing_ms += basis.typed.typing_ms();
+                stats.spent_ms += basis.recording_ms + metric.total_ms;
+            }
+            None => stats.uncounted += 1,
+        }
+    }
+    stats.saved_ms = stats.typing_ms.saturating_sub(stats.spent_ms);
+    stats
 }
 
 /// Aggregates `metrics` (any timestamps; they are filtered by local date)
@@ -246,6 +363,7 @@ pub fn summarize(metrics: &[DictationMetric], range_days: u32, today: NaiveDate)
         first_token: stage_stats(in_range.iter().filter_map(|m| m.first_token_ms).collect()),
         output: stage_stats(pick_values(&in_range, |m| m.output_ms)),
         total: stage_stats(pick_values(&in_range, |m| m.total_ms)),
+        time_saved: time_saved(in_range.iter().copied()),
         daily,
     }
 }
@@ -307,7 +425,23 @@ mod tests {
             total_ms: total,
             streamed: false,
             post_processed: false,
+            typing_basis: None,
         }
+    }
+
+    /// A plain dictation today that recorded for `recording_ms` and took
+    /// `total_ms` to process, with `text` as what it typed.
+    fn timed(text: &str, recording_ms: u64, total_ms: u64) -> DictationMetric {
+        let mut m = metric(
+            local_midnight_unix(date("2026-07-10")) + 60,
+            text.chars().count() as u64,
+            total_ms,
+        );
+        m.typing_basis = Some(TypingBasis {
+            recording_ms,
+            typed: TypedChars::count(text),
+        });
+        m
     }
 
     fn date(s: &str) -> NaiveDate {
@@ -438,6 +572,153 @@ mod tests {
         assert!(s.daily.iter().all(|d| d.dictations == 0));
         assert_eq!(s.transcribe.avg_ms, 0.0);
         assert_eq!(s.transcribe.p90_ms, 0);
+    }
+
+    #[test]
+    fn typed_chars_splits_by_typing_speed() {
+        assert_eq!(TypedChars::count(""), TypedChars { cjk: 0, other: 0 });
+        assert_eq!(
+            TypedChars::count("你好世界"),
+            TypedChars { cjk: 4, other: 0 }
+        );
+        assert_eq!(TypedChars::count("hello"), TypedChars { cjk: 0, other: 5 });
+        assert_eq!(
+            TypedChars::count("用 Rust 写"),
+            TypedChars { cjk: 2, other: 6 }
+        );
+        // Punctuation is one keystroke, full-width or not.
+        assert_eq!(
+            TypedChars::count("好，好。a,"),
+            TypedChars { cjk: 2, other: 4 }
+        );
+        // Kana and hangul count with ideographs.
+        assert_eq!(
+            TypedChars::count("かなカナ한글"),
+            TypedChars { cjk: 6, other: 0 }
+        );
+    }
+
+    #[test]
+    fn typing_time_uses_each_scripts_speed() {
+        let one_minute_each = TypedChars {
+            cjk: TYPING_CJK_CHARS_PER_MINUTE as u64,
+            other: 0,
+        };
+        assert_eq!(one_minute_each.typing_ms(), 60_000);
+        let one_minute_each = TypedChars {
+            cjk: 0,
+            other: TYPING_OTHER_CHARS_PER_MINUTE as u64,
+        };
+        assert_eq!(one_minute_each.typing_ms(), 60_000);
+        assert_eq!(TypedChars::default().typing_ms(), 0);
+    }
+
+    #[test]
+    fn cheaper_keeps_the_text_that_is_quicker_to_type() {
+        let spoken = TypedChars::count("帮我写封邮件");
+        let expanded = TypedChars::count(&"很长的邮件正文".repeat(50));
+        assert_eq!(spoken.cheaper(expanded), spoken);
+        assert_eq!(expanded.cheaper(spoken), spoken);
+        // Across scripts it compares time, not length: 4 ideographs take longer
+        // than 10 Latin characters.
+        let chinese = TypedChars::count("你好世界");
+        let english = TypedChars::count("hello word");
+        assert_eq!(chinese.cheaper(english), english);
+    }
+
+    #[test]
+    fn time_saved_weighs_chinese_and_english_at_their_own_speed() {
+        let today = date("2026-07-10");
+        let chinese = "字".repeat(80); // one minute to type
+        let english = "a".repeat(250); // one minute to type
+
+        let s = summarize(&[timed(&chinese, 10_000, 2_000)], 1, today).time_saved;
+        assert_eq!(s.typing_ms, 60_000);
+        assert_eq!(s.spent_ms, 12_000);
+        assert_eq!(s.saved_ms, 48_000);
+        assert_eq!(s.counted, 1);
+
+        let s = summarize(&[timed(&english, 10_000, 2_000)], 1, today).time_saved;
+        assert_eq!(s.typing_ms, 60_000);
+        assert_eq!(s.saved_ms, 48_000);
+    }
+
+    #[test]
+    fn time_saved_leaves_out_older_dictations_and_says_how_many() {
+        let today = date("2026-07-10");
+        let older = metric(local_midnight_unix(today) + 60, 5_000, 100);
+
+        let s = summarize(std::slice::from_ref(&older), 1, today).time_saved;
+        assert_eq!(s.counted, 0);
+        assert_eq!(s.uncounted, 1);
+        assert_eq!(s.saved_ms, 0);
+        assert_eq!(s.typing_ms, 0);
+
+        let newer = timed(&"字".repeat(80), 10_000, 2_000);
+        let s = summarize(&[older, newer], 1, today).time_saved;
+        assert_eq!(s.counted, 1);
+        assert_eq!(s.uncounted, 1);
+        assert_eq!(s.saved_ms, 48_000);
+    }
+
+    #[test]
+    fn time_saved_only_counts_plain_dictations() {
+        let today = date("2026-07-10");
+        let mut edit = timed(&"字".repeat(80), 1_000, 1_000);
+        edit.kind = DictationKind::VoiceEdit;
+        let mut command = metric(local_midnight_unix(today) + 60, 80, 100);
+        command.kind = DictationKind::VoiceCommand;
+
+        let s = summarize(&[edit, command], 1, today).time_saved;
+        assert_eq!(s.counted, 0);
+        assert_eq!(s.uncounted, 0);
+        assert_eq!(s.saved_ms, 0);
+    }
+
+    #[test]
+    fn time_saved_lets_slow_dictations_offset_quick_ones() {
+        let today = date("2026-07-10");
+        let quick = timed(&"字".repeat(80), 10_000, 2_000); // +48s
+        let slow = timed("好", 20_000, 2_000); // 0.75s to type, -21.25s
+
+        let s = summarize(&[quick, slow], 1, today).time_saved;
+        assert_eq!(s.typing_ms, 60_750);
+        assert_eq!(s.spent_ms, 34_000);
+        assert_eq!(s.saved_ms, 26_750);
+    }
+
+    #[test]
+    fn time_saved_stops_at_zero_but_reports_both_sides() {
+        let today = date("2026-07-10");
+        let s = summarize(&[timed("好", 20_000, 2_000)], 1, today).time_saved;
+        assert_eq!(s.saved_ms, 0);
+        assert_eq!(s.typing_ms, 750);
+        assert_eq!(s.spent_ms, 22_000);
+    }
+
+    #[test]
+    fn time_saved_follows_the_range() {
+        let today = date("2026-07-10");
+        let mut last_month = timed(&"字".repeat(80), 10_000, 2_000);
+        last_month.timestamp = local_midnight_unix(date("2026-06-20")) + 60;
+
+        assert_eq!(
+            summarize(std::slice::from_ref(&last_month), 7, today)
+                .time_saved
+                .counted,
+            0
+        );
+        assert_eq!(summarize(&[last_month], 30, today).time_saved.counted, 1);
+    }
+
+    #[test]
+    fn time_saved_is_zero_without_data_and_still_states_its_speeds() {
+        let s = summarize(&[], 7, date("2026-07-10")).time_saved;
+        assert_eq!(s.saved_ms, 0);
+        assert_eq!(s.counted, 0);
+        assert_eq!(s.uncounted, 0);
+        assert_eq!(s.cjk_chars_per_minute, TYPING_CJK_CHARS_PER_MINUTE);
+        assert_eq!(s.other_chars_per_minute, TYPING_OTHER_CHARS_PER_MINUTE);
     }
 
     #[test]

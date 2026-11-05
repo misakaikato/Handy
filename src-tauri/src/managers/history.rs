@@ -11,7 +11,7 @@ use tauri::AppHandle;
 use tauri_specta::Event;
 
 use crate::language_detection::{LanguageDecision, LanguageSource};
-use crate::stats::{DictationKind, DictationMetric, LearnedWordEvent};
+use crate::stats::{DictationKind, DictationMetric, LearnedWordEvent, TypedChars, TypingBasis};
 
 /// Database migrations for transcription history.
 /// Each migration is applied in order. The library tracks which migrations
@@ -72,6 +72,12 @@ static MIGRATIONS: &[M] = &[
             status TEXT NOT NULL,
             exit_code INTEGER
         );"),
+    // Clock time the microphone recorded, and the characters that would have
+    // been typed by hand, for the time-saved estimate. NULL on rows from before
+    // they existed, which the estimate leaves out.
+    M::up("ALTER TABLE dictation_metrics ADD COLUMN recording_ms INTEGER;"),
+    M::up("ALTER TABLE dictation_metrics ADD COLUMN typed_cjk_chars INTEGER;"),
+    M::up("ALTER TABLE dictation_metrics ADD COLUMN typed_other_chars INTEGER;"),
 ];
 
 /// Nullable columns added outside [`MIGRATIONS`]; see
@@ -82,6 +88,11 @@ const ADDED_COLUMNS: &[&str] = &["source_name", "language", "language_source"];
 const ENTRY_COLUMNS: &str = "id, file_name, timestamp, saved, title, transcription_text, \
     post_processed_text, post_process_prompt, post_process_requested, source_name, language, \
     language_source";
+
+/// Every column a [`DictationMetric`] is read from.
+const METRIC_COLUMNS: &str = "timestamp, app_name, kind, char_count, transcribe_ms, \
+    post_process_ms, first_token_ms, output_ms, total_ms, streamed, post_processed, \
+    recording_ms, typed_cjk_chars, typed_other_chars";
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct PaginatedHistory {
@@ -343,6 +354,20 @@ impl HistoryManager {
     }
 
     fn map_dictation_metric(row: &rusqlite::Row<'_>) -> rusqlite::Result<DictationMetric> {
+        let count = |column: &str| -> rusqlite::Result<Option<u64>> {
+            Ok(row.get::<_, Option<i64>>(column)?.map(|v| v.max(0) as u64))
+        };
+        let typing_basis = match (
+            count("recording_ms")?,
+            count("typed_cjk_chars")?,
+            count("typed_other_chars")?,
+        ) {
+            (Some(recording_ms), Some(cjk), Some(other)) => Some(TypingBasis {
+                recording_ms,
+                typed: TypedChars { cjk, other },
+            }),
+            _ => None,
+        };
         Ok(DictationMetric {
             timestamp: row.get("timestamp")?,
             app_name: row.get("app_name")?,
@@ -355,6 +380,7 @@ impl HistoryManager {
             total_ms: row.get::<_, i64>("total_ms")?.max(0) as u64,
             streamed: row.get("streamed")?,
             post_processed: row.get("post_processed")?,
+            typing_basis,
         })
     }
 
@@ -764,8 +790,9 @@ impl HistoryManager {
         conn.execute(
             "INSERT INTO dictation_metrics (
                 timestamp, app_name, kind, char_count, transcribe_ms, post_process_ms,
-                first_token_ms, output_ms, total_ms, streamed, post_processed
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                first_token_ms, output_ms, total_ms, streamed, post_processed,
+                recording_ms, typed_cjk_chars, typed_other_chars
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 metric.timestamp,
                 metric.app_name,
@@ -778,6 +805,9 @@ impl HistoryManager {
                 metric.total_ms,
                 metric.streamed,
                 metric.post_processed,
+                metric.typing_basis.map(|basis| basis.recording_ms),
+                metric.typing_basis.map(|basis| basis.typed.cjk),
+                metric.typing_basis.map(|basis| basis.typed.other),
             ],
         )?;
         Ok(())
@@ -880,12 +910,9 @@ impl HistoryManager {
     /// Metrics recorded at or after `since_ts` (unix seconds), any order.
     pub fn get_metrics_since(&self, since_ts: i64) -> Result<Vec<DictationMetric>> {
         let conn = self.get_connection()?;
-        let mut stmt = conn.prepare(
-            "SELECT timestamp, app_name, kind, char_count, transcribe_ms, post_process_ms,
-                    first_token_ms, output_ms, total_ms, streamed, post_processed
-             FROM dictation_metrics
-             WHERE timestamp >= ?1",
-        )?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {METRIC_COLUMNS} FROM dictation_metrics WHERE timestamp >= ?1"
+        ))?;
         let rows = stmt.query_map(params![since_ts], Self::map_dictation_metric)?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
@@ -1113,6 +1140,45 @@ mod tests {
         assert_eq!(entry.transcription_text, "completed");
     }
 
+    fn read_metric(conn: &Connection, timestamp: i64) -> DictationMetric {
+        conn.query_row(
+            &format!("SELECT {METRIC_COLUMNS} FROM dictation_metrics WHERE timestamp = ?1"),
+            [timestamp],
+            HistoryManager::map_dictation_metric,
+        )
+        .expect("read metric")
+    }
+
+    #[test]
+    fn typing_basis_needs_all_of_its_columns() {
+        use rusqlite_migration::Migrations;
+
+        let mut conn = Connection::open_in_memory().expect("open in-memory db");
+        Migrations::new(MIGRATIONS.to_vec())
+            .to_latest(&mut conn)
+            .expect("run migrations");
+        let insert =
+            |timestamp: i64, recording: Option<i64>, cjk: Option<i64>, other: Option<i64>| {
+                conn.execute(
+                    "INSERT INTO dictation_metrics (
+                    timestamp, char_count, transcribe_ms, post_process_ms, output_ms, total_ms,
+                    recording_ms, typed_cjk_chars, typed_other_chars
+                ) VALUES (?1, 8, 1, 1, 1, 3, ?2, ?3, ?4)",
+                    params![timestamp, recording, cjk, other],
+                )
+                .expect("insert metric");
+            };
+        insert(1, Some(4_000), Some(5), Some(3));
+        insert(2, Some(4_000), None, Some(3));
+        insert(3, None, Some(5), Some(3));
+
+        let whole = read_metric(&conn, 1).typing_basis.expect("all columns set");
+        assert_eq!(whole.recording_ms, 4_000);
+        assert_eq!(whole.typed, TypedChars { cjk: 5, other: 3 });
+        assert_eq!(read_metric(&conn, 2).typing_basis, None);
+        assert_eq!(read_metric(&conn, 3).typing_basis, None);
+    }
+
     #[test]
     fn migrations_create_stats_tables_and_metric_rows_roundtrip() {
         use rusqlite_migration::Migrations;
@@ -1148,11 +1214,9 @@ mod tests {
         .expect("insert voice-command metric");
 
         let mut stmt = conn
-            .prepare(
-                "SELECT timestamp, app_name, kind, char_count, transcribe_ms, post_process_ms,
-                        first_token_ms, output_ms, total_ms, streamed, post_processed
-                 FROM dictation_metrics WHERE timestamp >= ?1",
-            )
+            .prepare(&format!(
+                "SELECT {METRIC_COLUMNS} FROM dictation_metrics WHERE timestamp >= ?1"
+            ))
             .expect("prepare metric select");
         let metrics = stmt
             .query_map([895], HistoryManager::map_dictation_metric)
@@ -1173,6 +1237,8 @@ mod tests {
         assert_eq!(metrics[1].kind, crate::stats::DictationKind::Dictation);
         // Explicit kinds round-trip through the string column.
         assert_eq!(metrics[2].kind, crate::stats::DictationKind::VoiceCommand);
+        // Rows written before these columns existed have no estimate to give.
+        assert!(metrics.iter().all(|m| m.typing_basis.is_none()));
 
         // Voice-command history: rows persist newest-first and clear.
         conn.execute(

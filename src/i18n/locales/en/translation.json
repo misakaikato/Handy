@@ -1084,6 +1084,12 @@
         "voiceEdit": "{{count}} voice edits",
         "voiceCommand": "{{count}} voice commands"
       },
+      "timeSaved": {
+        "label": "Typing time saved (est.)",
+        "breakdown": "About {{typing}} to type, {{spent}} spent recording and processing.",
+        "basis": "Estimated against typing {{cjk}} Chinese, Japanese or Korean characters or {{other}} other characters per minute. Counts plain dictations only.",
+        "uncounted": "Older dictations not counted, because their recording length wasn't tracked: {{count}}"
+      },
       "heatmap": {
         "title": "Past year",
         "empty": "No dictations in the past year.",

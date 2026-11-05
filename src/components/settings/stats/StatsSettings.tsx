@@ -43,6 +43,25 @@ const StatCard: React.FC<{
   </div>
 );
 
+/** Rounds down, so an estimate never claims time it can't account for. */
+const duration = (milliseconds: number, locale: string) => {
+  const inUnit = (value: number, unit: "second" | "minute" | "hour") =>
+    new Intl.NumberFormat(locale, {
+      style: "unit",
+      unit,
+      unitDisplay: "short",
+      maximumFractionDigits: 0,
+    }).format(value);
+  const seconds = Math.floor(milliseconds / 1000);
+  if (seconds < 60) return inUnit(seconds, "second");
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return inUnit(minutes, "minute");
+  const hours = inUnit(Math.floor(minutes / 60), "hour");
+  return minutes % 60 === 0
+    ? hours
+    : `${hours} ${inUnit(minutes % 60, "minute")}`;
+};
+
 export const StatsSettings: React.FC = () => {
   const { t, i18n } = useTranslation();
   const [range, setRange] = useState<RangeDays>(7);
@@ -171,6 +190,14 @@ export const StatsSettings: React.FC = () => {
               label={t("settings.stats.avgTotalLatency")}
               value={ms(summary.total.avg_ms, i18n.language)}
             />
+            <StatCard
+              label={t("settings.stats.timeSaved.label")}
+              value={
+                summary.time_saved.counted > 0
+                  ? duration(summary.time_saved.saved_ms, i18n.language)
+                  : "–"
+              }
+            />
           </div>
 
           <div className="px-4 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-3">
@@ -194,6 +221,30 @@ export const StatsSettings: React.FC = () => {
                 count: summary.voice_commands,
               })}
             </span>
+          </div>
+
+          <div className="px-4 space-y-1 text-xs text-ink-3">
+            {summary.time_saved.counted > 0 && (
+              <p>
+                {t("settings.stats.timeSaved.breakdown", {
+                  typing: duration(summary.time_saved.typing_ms, i18n.language),
+                  spent: duration(summary.time_saved.spent_ms, i18n.language),
+                })}
+              </p>
+            )}
+            <p>
+              {t("settings.stats.timeSaved.basis", {
+                cjk: fmt.format(summary.time_saved.cjk_chars_per_minute),
+                other: fmt.format(summary.time_saved.other_chars_per_minute),
+              })}
+            </p>
+            {summary.time_saved.uncounted > 0 && (
+              <p>
+                {t("settings.stats.timeSaved.uncounted", {
+                  count: summary.time_saved.uncounted,
+                })}
+              </p>
+            )}
           </div>
 
           <SettingsGroup title={t("settings.stats.stageTimings.title")}>

@@ -239,7 +239,10 @@ const WHISPER_SAMPLE_RATE: usize = 16000;
 #[derive(Clone, Debug)]
 pub enum RecordingState {
     Idle,
-    Recording { binding_id: String },
+    Recording {
+        binding_id: String,
+        started_at: Instant,
+    },
     Stopping,
 }
 
@@ -513,6 +516,8 @@ pub struct AudioRecordingManager {
     cached_device: Arc<Mutex<Option<(String, String)>>>,
     /// The last recording was all-zero samples, not just audio without speech.
     last_input_silent: Arc<AtomicBool>,
+    /// How long the last recording ran, from its start until it was stopped.
+    last_recording_ms: Arc<AtomicU64>,
 }
 
 impl AudioRecordingManager {
@@ -555,6 +560,7 @@ impl AudioRecordingManager {
             capture_generation: Arc::new(AtomicU64::new(0)),
             cached_device: Arc::new(Mutex::new(None)),
             last_input_silent: Arc::new(AtomicBool::new(false)),
+            last_recording_ms: Arc::new(AtomicU64::new(0)),
         };
 
         // Always-on?  Open immediately.
@@ -1083,6 +1089,7 @@ impl AudioRecordingManager {
                         &mut state,
                         RecordingState::Recording {
                             binding_id: binding_id.to_string(),
+                            started_at: Instant::now(),
                         },
                     );
                     debug!("Recording requested for binding {binding_id}");
@@ -1237,6 +1244,10 @@ impl AudioRecordingManager {
         self.last_input_silent.load(Ordering::Acquire)
     }
 
+    pub fn last_recording_length(&self) -> Duration {
+        Duration::from_millis(self.last_recording_ms.load(Ordering::Acquire))
+    }
+
     pub fn was_cancelled_since(&self, generation: u64) -> bool {
         self.cancel_generation.load(Ordering::Acquire) != generation
     }
@@ -1248,7 +1259,12 @@ impl AudioRecordingManager {
         match *state {
             RecordingState::Recording {
                 binding_id: ref active,
+                started_at,
             } if active == binding_id => {
+                // Up to the stop request: the extra buffer and teardown below
+                // are already part of the pipeline's own timing.
+                self.last_recording_ms
+                    .store(started_at.elapsed().as_millis() as u64, Ordering::Release);
                 self.set_state(&mut state, RecordingState::Stopping);
                 drop(state);
 

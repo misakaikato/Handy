@@ -1855,7 +1855,7 @@ voice_edits: number;
 /**
  * Runs that were interpreted as (and possibly executed as) a command.
  */
-voice_commands: number; transcribe: StageStats; post_process: StageStats; first_token: StageStats; output: StageStats; total: StageStats; 
+voice_commands: number; transcribe: StageStats; post_process: StageStats; first_token: StageStats; output: StageStats; total: StageStats; time_saved: TimeSavedStats; 
 /**
  * One bucket per day of the range, oldest first (empty days included).
  */
@@ -1897,6 +1897,27 @@ export type StreamWorkKind = "transcribing" | "polishing"
  * and `Dark` force one of the two palettes Handy already ships.
  */
 export type Theme = "system" | "light" | "dark"
+/**
+ * Typing time plain dictations saved compared with typing the same text.
+ */
+export type TimeSavedStats = { 
+/**
+ * Typing time minus time spent, across every counted dictation. Never
+ * below zero.
+ */
+saved_ms: number; 
+/**
+ * Estimated time to type what the counted dictations produced.
+ */
+typing_ms: number; 
+/**
+ * Time the counted dictations took: recording plus processing.
+ */
+spent_ms: number; counted: number; 
+/**
+ * Plain dictations recorded before their recording length was tracked.
+ */
+uncounted: number; cjk_chars_per_minute: number; other_chars_per_minute: number }
 export type TranscribeAcceleratorSetting = "auto" | "cpu" | "gpu"
 /**
  * Emitted when a dictation finishes (not on cancel); onboarding uses it to measure speed.

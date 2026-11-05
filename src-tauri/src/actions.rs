@@ -144,6 +144,8 @@ struct StoppedCapture {
     samples: Option<Vec<f32>>,
     /// Read before the release: the next take replaces it.
     input_silent: bool,
+    /// Read before the release, like `input_silent`.
+    recording_length: Duration,
     live: Option<LiveDecodeHandle>,
 }
 
@@ -167,11 +169,13 @@ async fn stop_capture(
         None
     });
     let input_silent = rm.last_input_silent();
+    let recording_length = rm.last_recording_length();
     let live = tm.detach_live();
     drop(capture);
     StoppedCapture {
         samples,
         input_silent,
+        recording_length,
         live,
     }
 }
@@ -212,6 +216,8 @@ struct PipelineTimings {
     first_token: Option<Duration>,
     /// Whether the output was typed as it streamed (vs. pasted at the end).
     streamed: bool,
+    /// Plain dictations only; see `DictationMetric`.
+    typing_basis: Option<crate::stats::TypingBasis>,
 }
 
 impl PipelineTimings {
@@ -263,6 +269,7 @@ impl PipelineTimings {
             total_ms: self.total().as_millis() as u64,
             streamed: self.streamed,
             post_processed,
+            typing_basis: self.typing_basis,
         };
         let app = app.clone();
         std::thread::spawn(move || {
@@ -1730,6 +1737,7 @@ fn stop_and_process_transcription(app: &AppHandle, binding_id: &str, post_proces
         let StoppedCapture {
             samples,
             input_silent,
+            recording_length,
             live,
         } = stop_capture(&rm, &tm, &binding_id, cancel_generation, capture).await;
         if let Some(samples) = samples {
@@ -1891,6 +1899,12 @@ fn stop_and_process_transcription(app: &AppHandle, binding_id: &str, post_proces
                             queued: stream_queued,
                             first_token: streamed_output.as_ref().and_then(|s| s.first_token),
                             streamed: streamed_output.is_some(),
+                            typing_basis: Some(crate::stats::TypingBasis {
+                                recording_ms: recording_length.as_millis() as u64,
+                                typed: crate::stats::TypedChars::count(&transcription).cheaper(
+                                    crate::stats::TypedChars::count(&processed.final_text),
+                                ),
+                            }),
                         };
 
                         if rm.was_cancelled_since(cancel_generation) {
@@ -2215,6 +2229,7 @@ impl ShortcutAction for VoiceEditAction {
                         queued: Duration::ZERO,
                         first_token: None,
                         streamed: false,
+                        typing_basis: None,
                     };
                     let finish = OutputFinish {
                         session,
@@ -2373,6 +2388,7 @@ fn stop_and_process_voice_command(app: &AppHandle, binding_id: &str) {
                     queued: Duration::ZERO,
                     first_token: None,
                     streamed: false,
+                    typing_basis: None,
                 }
                 .record(
                     &ah,
