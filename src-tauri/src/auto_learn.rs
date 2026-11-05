@@ -25,10 +25,17 @@ mod notify;
 use crate::settings::{get_settings, write_settings, PasteMethod};
 #[cfg(target_os = "macos")]
 use log::{debug, info};
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, Manager};
 
 #[cfg(target_os = "macos")]
 use tauri::Emitter;
+
+/// The newest scheduled comparison. Output landing during an older one's delay
+/// would read as the user's edit, so only the newest runs.
+#[cfg(target_os = "macos")]
+static LEARN_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Entry point called right after a successful paste. When auto-learning is
 /// enabled, waits on a background thread and compares the focused field
@@ -54,8 +61,13 @@ pub fn schedule_after_paste(app: &AppHandle, pasted_text: String) {
         let delay =
             std::time::Duration::from_millis(settings.auto_learn_delay_ms.clamp(500, 60_000));
         let app = app.clone();
+        let generation = LEARN_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         std::thread::spawn(move || {
             std::thread::sleep(delay);
+            if LEARN_GENERATION.load(Ordering::SeqCst) != generation {
+                debug!("Auto-learn: a newer output followed this one; skipping");
+                return;
+            }
             learn_from_correction(&app, &pasted_text);
         });
     }
