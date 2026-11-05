@@ -300,6 +300,9 @@ struct OutputFinish {
     warning: Option<NoticeCode>,
     /// Handed to auto-learn after a good output.
     learn: Option<String>,
+    /// The whole text, when the paste only delivered its tail but the user asked
+    /// to keep the output on the clipboard.
+    copy_after: Option<String>,
     completion: Option<DictationCompletion>,
     _ticket: Option<OutputTicket>,
     _guard: FinishGuard,
@@ -317,6 +320,11 @@ impl OutputFinish {
                 // (no-op unless enabled, macOS only).
                 if let Some(text) = self.learn {
                     crate::auto_learn::schedule_after_paste(app, text);
+                }
+                if let Some(text) = self.copy_after {
+                    if let Err(e) = crate::clipboard::write_text_to_clipboard(app, &text) {
+                        debug!("Copying the whole output to the clipboard failed: {e}");
+                    }
                 }
                 (
                     TranscriptionOutcome::Typed,
@@ -1099,8 +1107,22 @@ pub(crate) async fn process_transcription_output(
 
 // ------------------------------------------------- streamed rewrite output
 
+/// Splits text into what can be typed and what must be pasted. Typing a line
+/// break or tab presses Return or Tab, which sends the message in a chat box or
+/// leaves the field; a paste inserts them as text.
+fn split_typeable(text: &str) -> (&str, &str) {
+    text.split_at(text.find(['\n', '\r', '\t']).unwrap_or(text.len()))
+}
+
+/// The part of untyped text worth pasting: none if only whitespace is left, and
+/// without the trailing whitespace otherwise.
+fn paste_tail(untyped: &str) -> Option<&str> {
+    let tail = untyped.trim_end();
+    (!tail.trim_start().is_empty()).then_some(tail)
+}
+
 /// What a streamed rewrite left to do: its timing facts, and the tail still to
-/// paste after a mid-stream failure.
+/// paste when the stream reached a line break or failed partway.
 struct StreamedOutput {
     first_token: Option<Duration>,
     typing: Duration,
@@ -1133,7 +1155,8 @@ fn should_flush_stream_buffer(pending: &str) -> bool {
 /// Dispatches go through `run_on_main_thread` rather than waiting on each chunk
 /// from here: its queue preserves order without holding up the stream, so typed
 /// output always matches `received` up to `typed_chars`. Text waits in `pending`
-/// while earlier dictations haven't finished or a trigger key is down.
+/// while earlier dictations haven't finished or a trigger key is down, and for
+/// good from the first line break or tab, which only a paste can insert safely.
 struct StreamTyper<'a> {
     app: AppHandle,
     ticket: &'a OutputTicket,
@@ -1198,14 +1221,16 @@ impl<'a> StreamTyper<'a> {
         }
     }
 
-    /// Dispatches buffered text to the main thread for typing. A failed
-    /// dispatch keeps the chunk buffered so a later fallback paste still
-    /// includes it.
+    /// Dispatches buffered text, up to any line break or tab, to the main thread
+    /// for typing. A failed dispatch keeps the chunk buffered so a later fallback
+    /// paste still includes it.
     fn dispatch_pending(&mut self) {
-        if self.pending.is_empty() {
+        let (typeable, _) = split_typeable(&self.pending);
+        if typeable.is_empty() {
             return;
         }
-        let chunk = std::mem::take(&mut self.pending);
+        let chunk = typeable.to_string();
+        self.pending.drain(..chunk.len());
         let app = self.app.clone();
         let app_for_closure = app.clone();
         let chunk_for_closure = chunk.clone();
@@ -1224,7 +1249,7 @@ impl<'a> StreamTyper<'a> {
             }
             self.typed_chars += chunk.chars().count();
         } else {
-            self.pending = chunk;
+            self.pending.insert_str(0, &chunk);
         }
     }
 
@@ -1236,7 +1261,7 @@ impl<'a> StreamTyper<'a> {
         &self.received
     }
 
-    /// Everything received but not typed, for the mid-stream error fallback.
+    /// Everything received but not typed, for the caller to paste.
     fn untyped_text(&self) -> String {
         self.received.chars().skip(self.typed_chars).collect()
     }
@@ -1289,7 +1314,7 @@ impl<'a> StreamTyper<'a> {
 enum StreamedPipeline {
     /// The rewrite streamed and was typed at the cursor. `text` is what the
     /// user ends up with; `untyped` is the tail of it the caller still pastes
-    /// when the stream failed partway through.
+    /// when the stream reached a line break or failed partway through.
     Done {
         text: String,
         first_token: Option<Duration>,
@@ -1410,12 +1435,17 @@ async fn stream_post_process_and_type(
             // pressed since this wait must not strand the rest of the text.
             typer.dispatch_pending();
             let typing = typer.typing_duration();
-            typer.finalize(&settings);
+            let untyped = typer.untyped_text();
+            let untyped = paste_tail(&untyped).map(str::to_string);
+            // A paste of the tail applies the same output settings itself.
+            if untyped.is_none() {
+                typer.finalize(&settings);
+            }
             StreamedPipeline::Done {
                 text,
                 first_token: _outcome.first_token,
                 typing,
-                untyped: None,
+                untyped,
                 queued,
             }
         }
@@ -1923,6 +1953,10 @@ fn stop_and_process_transcription(app: &AppHandle, binding_id: &str, post_proces
                                 stop_time,
                             );
                         } else {
+                            let tail_pasted = streamed_output
+                                .as_ref()
+                                .is_some_and(|streamed| streamed.untyped.is_some());
+                            let fully_typed = streamed_output.is_some() && !tail_pasted;
                             let finish = OutputFinish {
                                 session,
                                 timings,
@@ -1935,9 +1969,13 @@ fn stop_and_process_transcription(app: &AppHandle, binding_id: &str, post_proces
                                 warning: processed
                                     .post_process_failed
                                     .then_some(NoticeCode::PostProcessFailed),
-                                // A streamed rewrite scheduled its own in
+                                // A fully typed rewrite scheduled its own in
                                 // `StreamTyper::finalize`.
-                                learn: streamed_output.is_none().then(|| final_text.clone()),
+                                learn: (!fully_typed).then(|| final_text.clone()),
+                                copy_after: (tail_pasted
+                                    && settings_at_stop.clipboard_handling
+                                        == ClipboardHandling::CopyToClipboard)
+                                    .then(|| final_text.clone()),
                                 completion: Some(DictationCompletion {
                                     sample_count,
                                     stop_time,
@@ -2188,6 +2226,7 @@ impl ShortcutAction for VoiceEditAction {
                         post_processed: true,
                         warning: None,
                         learn: None,
+                        copy_after: None,
                         completion: None,
                         _ticket: None,
                         _guard: guard,
@@ -2451,10 +2490,10 @@ pub static ACTION_MAP: Lazy<HashMap<String, Arc<dyn ShortcutAction>>> = Lazy::ne
 mod tests {
     use super::{
         build_legacy_prompt, build_system_prompt, clean_llm_output, complete_unless_cancelled,
-        custom_words_glossary, is_blank_transcription, non_blank_post_processed_text,
+        custom_words_glossary, is_blank_transcription, non_blank_post_processed_text, paste_tail,
         post_process_transcription, should_flush_stream_buffer, should_use_streaming_overlay,
-        strip_invisible_chars, strip_markdown_emphasis, strip_think_blocks, wrap_transcript,
-        EmphasisFilter, PostProcessOutcome, TRANSCRIPT_GUARD,
+        split_typeable, strip_invisible_chars, strip_markdown_emphasis, strip_think_blocks,
+        wrap_transcript, EmphasisFilter, PostProcessOutcome, TRANSCRIPT_GUARD,
     };
     use crate::settings::{get_default_settings, AppSettings, OverlayStyle};
     use std::future;
@@ -2825,6 +2864,33 @@ mod tests {
         assert!(!should_use_streaming_overlay(OverlayStyle::Live, false));
         assert!(!should_use_streaming_overlay(OverlayStyle::Minimal, true));
         assert!(!should_use_streaming_overlay(OverlayStyle::None, true));
+    }
+
+    #[test]
+    fn typing_stops_at_the_first_line_break_or_tab() {
+        assert_eq!(split_typeable("1. 一\n2. 二"), ("1. 一", "\n2. 二"));
+        assert_eq!(split_typeable("a\r\nb"), ("a", "\r\nb"));
+        assert_eq!(split_typeable("a\tb"), ("a", "\tb"));
+        assert_eq!(split_typeable("\n开头"), ("", "\n开头"));
+    }
+
+    #[test]
+    fn text_without_line_breaks_is_all_typeable() {
+        assert_eq!(split_typeable("一、二、三。"), ("一、二、三。", ""));
+        assert_eq!(split_typeable("hi 😀"), ("hi 😀", ""));
+        assert_eq!(split_typeable(""), ("", ""));
+    }
+
+    #[test]
+    fn paste_tail_keeps_inner_line_breaks_and_drops_trailing_ones() {
+        assert_eq!(paste_tail("\n2. 二\n3. 三\n"), Some("\n2. 二\n3. 三"));
+    }
+
+    #[test]
+    fn nothing_is_pasted_when_only_whitespace_is_left() {
+        assert_eq!(paste_tail(""), None);
+        assert_eq!(paste_tail("\n"), None);
+        assert_eq!(paste_tail(" \r\n\t"), None);
     }
 
     #[test]
