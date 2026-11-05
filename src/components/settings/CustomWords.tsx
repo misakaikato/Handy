@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
 import { commands, type WordlistPreview } from "@/bindings";
+import { notify } from "@/stores/noticeStore";
 import { useSettings } from "../../hooks/useSettings";
+import { isComposingKeyEvent } from "../../lib/utils/keyboard";
 import { Input } from "../ui/Input";
 import { Button } from "../ui/Button";
 import { SettingContainer } from "../ui/SettingContainer";
@@ -83,11 +84,11 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
     const handleAddWord = () => {
       if (normalizedWord && normalizedWord.length <= MAX_WORD_LENGTH) {
         if (customWords.includes(normalizedWord)) {
-          toast.error(
-            t("settings.advanced.customWords.duplicate", {
+          notify({
+            title: t("settings.advanced.customWords.duplicate", {
               word: normalizedWord,
             }),
-          );
+          });
           return;
         }
         updateSetting("custom_words", [...customWords, normalizedWord]);
@@ -103,6 +104,7 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
     };
 
     const handleKeyPress = (e: React.KeyboardEvent) => {
+      if (isComposingKeyEvent(e.nativeEvent)) return;
       if (e.key === "Enter") {
         e.preventDefault();
         handleAddWord();
@@ -137,16 +139,16 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
         return;
       }
       if (next.length > MAX_WORD_LENGTH) {
-        toast.error(t("settings.advanced.customWords.editTooLong"));
+        notify({ title: t("settings.advanced.customWords.editTooLong") });
         return;
       }
       const duplicates = customWords.filter(
         (word, i) => i !== index && word === next,
       );
       if (duplicates.length > 0) {
-        toast.error(
-          t("settings.advanced.customWords.duplicate", { word: next }),
-        );
+        notify({
+          title: t("settings.advanced.customWords.duplicate", { word: next }),
+        });
         return;
       }
       const updated = [...customWords];
@@ -197,11 +199,14 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
 
       const result = await commands.importWordlistPreview(path);
       if (result.status !== "ok") {
-        toast.error(t("settings.advanced.customWords.importError"));
+        notify({ title: t("settings.advanced.customWords.importError") });
         return;
       }
       if (result.data.words.length === 0) {
-        toast.info(t("settings.advanced.customWords.importEmpty"));
+        notify({
+          title: t("settings.advanced.customWords.importEmpty"),
+          level: "info",
+        });
         return;
       }
       const fileName = path.split(/[\\/]/).pop() ?? path;
@@ -221,15 +226,16 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
           throw new Error(String(result.error));
         }
         await refreshSettings();
-        toast.success(
-          t("settings.advanced.customWords.importSuccess", {
+        notify({
+          title: t("settings.advanced.customWords.importSuccess", {
             count: replace ? preview.words.length : preview.new_count,
           }),
-        );
+          level: "info",
+        });
         setImportPreview(null);
       } catch (error) {
         console.error("Failed to apply import:", error);
-        toast.error(t("settings.advanced.customWords.importError"));
+        notify({ title: t("settings.advanced.customWords.importError") });
       } finally {
         setImportBusy(false);
       }
@@ -253,13 +259,14 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
 
       const result = await commands.exportWordlist(path, format);
       if (result.status === "ok") {
-        toast.success(
-          t("settings.advanced.customWords.exportSuccess", {
+        notify({
+          title: t("settings.advanced.customWords.exportSuccess", {
             count: result.data,
           }),
-        );
+          level: "info",
+        });
       } else {
-        toast.error(t("settings.advanced.customWords.exportError"));
+        notify({ title: t("settings.advanced.customWords.exportError") });
       }
     };
 
@@ -298,7 +305,7 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
         </SettingContainer>
         <div
           className={`px-4 p-2 ${
-            grouped ? "" : "rounded-lg border border-mid-gray/20"
+            grouped ? "" : "rounded-lg border border-line"
           } flex flex-wrap items-center gap-2`}
         >
           <Button
@@ -329,7 +336,7 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
         {importPreview && (
           <div
             className={`px-4 p-3 ${
-              grouped ? "" : "rounded-lg border border-mid-gray/20"
+              grouped ? "" : "rounded-lg border border-line"
             } flex flex-col gap-3`}
           >
             <p className="text-sm">
@@ -370,9 +377,9 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
             </div>
           </div>
         )}
-        <div className={grouped ? "" : "rounded-lg border border-mid-gray/20"}>
+        <div className={grouped ? "" : "rounded-lg border border-line"}>
           <div className="px-4 py-2 flex items-center justify-between gap-3">
-            <p className="text-xs text-mid-gray">
+            <p className="text-xs text-ink-3">
               {t("settings.advanced.customWords.count", {
                 count: customWords.length,
               })}
@@ -396,16 +403,16 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
           {customWords.length === 0 ? (
             <p
               className={`px-4 pb-3 pt-1 text-sm text-text/50 ${
-                grouped ? "border-t border-mid-gray/20" : ""
+                grouped ? "border-t border-line" : ""
               }`}
             >
               {t("settings.advanced.customWords.empty")}
             </p>
           ) : (
-            <div className="max-h-80 overflow-y-auto border-t border-mid-gray/20">
+            <div className="max-h-80 overflow-y-auto border-t border-line">
               <table className="w-full text-sm">
                 <thead className="sticky top-0 bg-background z-10">
-                  <tr className="text-xs text-mid-gray">
+                  <tr className="text-xs text-ink-3">
                     <th className="text-start font-medium px-4 py-2 w-8">#</th>
                     <th className="text-start font-medium py-2 pr-4">
                       {t("settings.advanced.customWords.wordHeader")}
@@ -433,9 +440,9 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
                     return (
                       <tr
                         key={word}
-                        className="border-t border-mid-gray/10 hover:bg-mid-gray/5"
+                        className="border-t border-line hover:bg-wash"
                       >
-                        <td className="px-4 py-1.5 text-mid-gray tabular-nums align-middle">
+                        <td className="px-4 py-1.5 text-ink-3 tabular-nums align-middle">
                           {index + 1}
                         </td>
                         <td className="py-1 pr-4 align-middle">
@@ -474,7 +481,7 @@ export const CustomWords: React.FC<CustomWordsProps> = React.memo(
                             className={`text-xs ${
                               learnedWords.has(word)
                                 ? "text-logo-primary"
-                                : "text-mid-gray"
+                                : "text-ink-3"
                             }`}
                           >
                             {learnedWords.has(word)

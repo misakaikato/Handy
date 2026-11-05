@@ -58,7 +58,7 @@ export const DailyChart: React.FC<DailyChartProps> = ({ daily }) => {
 
   return (
     <div className="px-4 py-3">
-      <div className="flex items-center gap-4 mb-2 text-xs text-mid-gray">
+      <div className="flex items-center gap-4 mb-2 text-xs text-ink-3">
         <span className="inline-flex items-center gap-1.5">
           <span
             className="inline-block w-3 h-3 rounded-sm"

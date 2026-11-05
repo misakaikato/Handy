@@ -54,7 +54,7 @@ export const PostProcessingTimeout: React.FC<PostProcessingTimeoutProps> =
           <button
             onClick={() => resetSetting("post_process_timeout_secs")}
             disabled={isUpdating("post_process_timeout_secs")}
-            className="text-xs text-mid-gray hover:text-text underline underline-offset-2 disabled:opacity-50"
+            className="text-xs text-ink-3 hover:text-text underline underline-offset-2 disabled:opacity-50"
           >
             {t("settings.postProcessing.timeout.reset")}
           </button>

@@ -26,9 +26,9 @@ const STATUS_LABEL_KEY: Record<string, string> = {
 const STATUS_COLOR: Record<string, string> = {
   success: "text-green-500",
   failed: "text-red-400",
-  cancelled: "text-mid-gray",
-  no_match: "text-mid-gray",
-  no_command: "text-mid-gray",
+  cancelled: "text-ink-3",
+  no_match: "text-ink-3",
+  no_command: "text-ink-3",
   llm_error: "text-warning",
   spawn_error: "text-red-400",
 };
@@ -85,7 +85,7 @@ const VoiceCommandHistory: React.FC = () => {
     >
       <div className="space-y-1.5">
         {!rows || rows.length === 0 ? (
-          <p className="text-sm text-mid-gray">
+          <p className="text-sm text-ink-3">
             {t("settings.advanced.voiceCommand.history.empty")}
           </p>
         ) : (
@@ -93,10 +93,10 @@ const VoiceCommandHistory: React.FC = () => {
             {rows.map((row) => (
               <div
                 key={row.id}
-                className="flex items-baseline gap-2 rounded-md border border-mid-gray/20 px-2.5 py-1.5"
+                className="flex items-baseline gap-2 rounded-md border border-line px-2.5 py-1.5"
               >
                 <span
-                  className={`shrink-0 text-xs ${STATUS_COLOR[row.status] ?? "text-mid-gray"}`}
+                  className={`shrink-0 text-xs ${STATUS_COLOR[row.status] ?? "text-ink-3"}`}
                 >
                   {t(STATUS_LABEL_KEY[row.status] ?? "", {
                     defaultValue: row.status,
@@ -111,7 +111,7 @@ const VoiceCommandHistory: React.FC = () => {
                   </span>
                   {row.command && (
                     <span
-                      className="block truncate font-mono text-xs text-mid-gray"
+                      className="block truncate font-mono text-xs text-ink-3"
                       title={row.command}
                     >
                       {row.command}
@@ -122,7 +122,7 @@ const VoiceCommandHistory: React.FC = () => {
                   )}
                 </span>
                 <span
-                  className="shrink-0 text-xs text-mid-gray"
+                  className="shrink-0 text-xs text-ink-3"
                   title={new Date(row.timestamp * 1000).toLocaleString(
                     i18n.language,
                   )}
@@ -294,7 +294,7 @@ export const VoiceCommandSettings: React.FC = () => {
           >
             <div className="space-y-3">
               {entries.length === 0 && (
-                <p className="text-sm text-mid-gray">
+                <p className="text-sm text-ink-3">
                   {t("settings.advanced.voiceCommand.entries.empty")}
                 </p>
               )}
@@ -302,7 +302,7 @@ export const VoiceCommandSettings: React.FC = () => {
               {entries.map((entry) => (
                 <div
                   key={entry.id}
-                  className="flex flex-col gap-2 rounded-md border border-mid-gray/20 p-3 sm:flex-row sm:items-center"
+                  className="flex flex-col gap-2 rounded-md border border-line p-3 sm:flex-row sm:items-center"
                 >
                   <Input
                     type="text"
@@ -319,7 +319,7 @@ export const VoiceCommandSettings: React.FC = () => {
                       "settings.advanced.voiceCommand.entries.phraseLabel",
                     )}
                   />
-                  <span className="hidden text-mid-gray sm:inline">→</span>
+                  <span className="hidden text-ink-3 sm:inline">→</span>
                   <Input
                     type="text"
                     value={entry.command}
@@ -335,7 +335,7 @@ export const VoiceCommandSettings: React.FC = () => {
                       "settings.advanced.voiceCommand.entries.commandLabel",
                     )}
                   />
-                  <label className="flex shrink-0 items-center gap-1.5 text-xs text-mid-gray">
+                  <label className="flex shrink-0 items-center gap-1.5 text-xs text-ink-3">
                     <input
                       type="checkbox"
                       checked={entry.skip_confirmation}
@@ -350,7 +350,7 @@ export const VoiceCommandSettings: React.FC = () => {
                   </label>
                   <button
                     onClick={() => removeEntry(entry.id)}
-                    className="shrink-0 rounded p-1 text-mid-gray transition-colors hover:text-red-500"
+                    className="shrink-0 rounded p-1 text-ink-3 transition-colors hover:text-red-500"
                     aria-label={t(
                       "settings.advanced.voiceCommand.entries.delete",
                     )}
@@ -376,7 +376,7 @@ export const VoiceCommandSettings: React.FC = () => {
                   {t("settings.advanced.voiceCommand.entries.save")}
                 </Button>
               </div>
-              <p className="text-xs text-mid-gray">
+              <p className="text-xs text-ink-3">
                 {t("settings.advanced.voiceCommand.entries.paramsHint")}
               </p>
             </div>

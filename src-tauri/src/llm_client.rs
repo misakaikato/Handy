@@ -227,47 +227,67 @@ fn build_headers(provider: &PostProcessProvider, api_key: &str) -> Result<Header
     Ok(headers)
 }
 
-/// Create an HTTP client with provider-specific headers. `timeout` bounds
-/// the whole request (connect + headers + body) for non-streaming calls.
-fn create_client(
-    provider: &PostProcessProvider,
-    api_key: &str,
-    timeout: Duration,
-) -> Result<reqwest::Client, String> {
-    build_client(provider, api_key, Some(timeout), timeout)
+/// HTTP client with provider-specific headers. The headers are set per
+/// request, so every instance can share one connection pool and consecutive
+/// requests reuse an open connection instead of a new TCP + TLS handshake.
+struct ProviderClient {
+    client: &'static reqwest::Client,
+    headers: HeaderMap,
+    /// Bounds a whole request (connect + headers + body). Streaming requests
+    /// leave it unset: the phased deadlines in `send_chat_completion_streaming`
+    /// (first token, then per-chunk idle) govern them, so a productive stream
+    /// is not cut off mid-typing.
+    timeout: Option<Duration>,
 }
 
-/// Streaming variant: only the connect phase is bounded at the client level.
-/// The stream itself is governed by the phased deadlines in
-/// `send_chat_completion_streaming` (first token, then per-chunk idle), so a
-/// productive stream longer than `timeout` is not cut off mid-typing.
-fn create_streaming_client(
-    provider: &PostProcessProvider,
-    api_key: &str,
-    timeout: Duration,
-) -> Result<reqwest::Client, String> {
-    build_client(provider, api_key, None, timeout)
-}
-
-fn build_client(
-    provider: &PostProcessProvider,
-    api_key: &str,
-    request_timeout: Option<Duration>,
-    connect_timeout_budget: Duration,
-) -> Result<reqwest::Client, String> {
-    let headers = build_headers(provider, api_key)?;
-    // A host that never answers the handshake should fail long before the
-    // overall timeout; cap the connect phase separately.
-    let connect_timeout = connect_timeout_budget.min(Duration::from_secs(10));
-    let mut builder = reqwest::Client::builder()
-        .default_headers(headers)
-        .connect_timeout(connect_timeout);
-    if let Some(timeout) = request_timeout {
-        builder = builder.timeout(timeout);
+impl ProviderClient {
+    fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
     }
-    builder
+
+    fn post(&self, url: &str) -> reqwest::RequestBuilder {
+        self.bounded(self.client.post(url))
+    }
+
+    fn get(&self, url: &str) -> reqwest::RequestBuilder {
+        self.bounded(self.client.get(url))
+    }
+
+    fn bounded(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        let request = request.headers(self.headers.clone());
+        match self.timeout {
+            Some(timeout) => request.timeout(timeout),
+            None => request,
+        }
+    }
+}
+
+/// Process-wide client. A short idle timeout and TCP keepalive keep the pool
+/// from handing out connections that died during sleep or a network change;
+/// the connect cap fails a host that never answers the handshake long before
+/// any overall request deadline.
+fn shared_client() -> Result<&'static reqwest::Client, String> {
+    static SHARED: OnceLock<reqwest::Client> = OnceLock::new();
+    if let Some(client) = SHARED.get() {
+        return Ok(client);
+    }
+    let client = reqwest::Client::builder()
+        .pool_idle_timeout(Duration::from_secs(30))
+        .tcp_keepalive(Duration::from_secs(15))
+        .connect_timeout(Duration::from_secs(10))
         .build()
-        .map_err(|e| report_reqwest_error("Failed to build HTTP client", &e))
+        .map_err(|e| report_reqwest_error("Failed to build HTTP client", &e))?;
+    Ok(SHARED.get_or_init(|| client))
+}
+
+/// Create an HTTP client with provider-specific headers
+fn create_client(provider: &PostProcessProvider, api_key: &str) -> Result<ProviderClient, String> {
+    Ok(ProviderClient {
+        client: shared_client()?,
+        headers: build_headers(provider, api_key)?,
+        timeout: None,
+    })
 }
 
 /// Format a bounded error source chain.
@@ -433,7 +453,7 @@ pub async fn send_chat_completion_with_schema(
         sanitized_url_for_log(&url)
     );
 
-    let client = create_client(provider, &api_key, timeout)?;
+    let client = create_client(provider, &api_key)?.with_timeout(timeout);
 
     // Build messages vector
     let mut messages = Vec::new();
@@ -517,7 +537,7 @@ pub async fn send_chat_completion_with_schema(
 /// (see `reasoning_disable_params`). Returns the final response whatever its
 /// status; callers surface non-success statuses.
 async fn send_with_reasoning_retry(
-    client: &reqwest::Client,
+    client: &ProviderClient,
     url: &str,
     request_body: &mut ChatCompletionRequest,
 ) -> Result<reqwest::Response, String> {
@@ -858,7 +878,7 @@ pub(crate) async fn send_chat_completion_streaming(
         sanitized_url_for_log(&url)
     );
 
-    let client = create_streaming_client(provider, &api_key, timeout)?;
+    let client = create_client(provider, &api_key)?;
 
     let mut messages = Vec::new();
     if let Some(system) = system_prompt {
@@ -1013,7 +1033,8 @@ async fn send_anthropic_message(
         }],
     };
 
-    let response = create_client(provider, &api_key, timeout)?
+    let response = create_client(provider, &api_key)?
+        .with_timeout(timeout)
         .post(&url)
         .json(&request_body)
         .send()
@@ -1068,7 +1089,7 @@ pub async fn fetch_models(
 
     // Model listing is interactive (refresh button); a fixed, generous bound
     // keeps it from hanging without coupling it to the dictation timeout.
-    let client = create_client(provider, &api_key, Duration::from_secs(20))?;
+    let client = create_client(provider, &api_key)?.with_timeout(Duration::from_secs(20));
 
     let response = client
         .get(&url)

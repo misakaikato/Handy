@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
+import { notify } from "@/stores/noticeStore";
 import {
   commands,
   events,
@@ -38,7 +38,7 @@ const StatCard: React.FC<{
   value: string;
 }> = ({ label, value }) => (
   <div className="flex-1 min-w-28 px-4 py-3 flex flex-col gap-1">
-    <p className="text-xs text-mid-gray">{label}</p>
+    <p className="text-xs text-ink-3">{label}</p>
     <p className="text-xl font-medium tabular-nums">{value}</p>
   </div>
 );
@@ -117,16 +117,19 @@ export const StatsSettings: React.FC = () => {
     if (!path) return;
     const result = await commands.exportStatsCsv(path);
     if (result.status === "ok") {
-      toast.success(t("settings.stats.exportSuccess", { count: result.data }));
+      notify({
+        title: t("settings.stats.exportSuccess", { count: result.data }),
+        level: "info",
+      });
     } else {
-      toast.error(t("settings.stats.exportError"));
+      notify({ title: t("settings.stats.exportError") });
     }
   };
 
   return (
     <div className="max-w-3xl w-full mx-auto space-y-6">
       <div className="flex items-center justify-between px-4">
-        <h2 className="text-xs font-medium text-mid-gray uppercase tracking-wide">
+        <h2 className="text-xs font-medium text-ink-3 uppercase tracking-wide">
           {t("settings.stats.title")}
         </h2>
         <Button variant="secondary" size="sm" onClick={handleExport}>
@@ -155,7 +158,7 @@ export const StatsSettings: React.FC = () => {
 
       {summary && (
         <>
-          <div className="bg-background border border-mid-gray/20 rounded-lg flex flex-wrap divide-x divide-mid-gray/20">
+          <div className="bg-background border border-line rounded-lg flex flex-wrap divide-x divide-line">
             <StatCard
               label={t("settings.stats.dictations")}
               value={fmt.format(summary.dictations)}
@@ -170,7 +173,7 @@ export const StatsSettings: React.FC = () => {
             />
           </div>
 
-          <div className="px-4 flex flex-wrap gap-x-4 gap-y-1 text-xs text-mid-gray">
+          <div className="px-4 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-3">
             <span>
               {t("settings.stats.kinds.dictation", {
                 count: Math.max(
@@ -202,7 +205,7 @@ export const StatsSettings: React.FC = () => {
               ) : (
                 <table className="w-full text-sm">
                   <thead>
-                    <tr className="text-xs text-mid-gray text-start">
+                    <tr className="text-xs text-ink-3 text-start">
                       <th className="text-start font-medium pb-2">
                         {t("settings.stats.stageTimings.stage")}
                       </th>
@@ -227,11 +230,11 @@ export const StatsSettings: React.FC = () => {
                         ["total", summary.total],
                       ] as const
                     ).map(([key, stage]) => (
-                      <tr key={key} className="border-t border-mid-gray/10">
+                      <tr key={key} className="border-t border-line">
                         <td className="py-1.5">
                           {t(`settings.stats.stages.${key}`)}
                           {stage.count < summary.dictations && (
-                            <span className="text-xs text-mid-gray ml-1.5">
+                            <span className="text-xs text-ink-3 ml-1.5">
                               ({fmt.format(stage.count)})
                             </span>
                           )}
@@ -253,7 +256,7 @@ export const StatsSettings: React.FC = () => {
                 </table>
               )}
               {summary.dictations > 0 && (
-                <div className="flex gap-4 mt-3 text-xs text-mid-gray">
+                <div className="flex gap-4 mt-3 text-xs text-ink-3">
                   <span>
                     {t("settings.stats.streamedCount", {
                       count: summary.streamed,
@@ -302,13 +305,13 @@ export const StatsSettings: React.FC = () => {
               {learnedWords.map((event) => (
                 <span
                   key={`${event.timestamp}-${event.word}`}
-                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-mid-gray/10 border border-mid-gray/20 text-sm"
+                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-wash border border-line text-sm"
                   title={new Date(event.timestamp * 1000).toLocaleString(
                     i18n.language,
                   )}
                 >
                   <span>{event.word}</span>
-                  <span className="text-xs text-mid-gray">
+                  <span className="text-xs text-ink-3">
                     {new Intl.RelativeTimeFormat(i18n.language, {
                       numeric: "auto",
                     }).format(

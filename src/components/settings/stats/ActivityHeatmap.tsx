@@ -101,7 +101,7 @@ export const ActivityHeatmap: React.FC<ActivityHeatmapProps> = ({ daily }) => {
               return (
                 <div
                   key={week.firstDate.getTime() + i}
-                  className="text-[10px] text-mid-gray shrink-0"
+                  className="text-[10px] text-ink-3 shrink-0"
                   style={{
                     width: CELL_SIZE,
                     marginRight: CELL_GAP,
@@ -123,7 +123,7 @@ export const ActivityHeatmap: React.FC<ActivityHeatmapProps> = ({ daily }) => {
               {[0, 1, 2, 3, 4, 5, 6].map((row) => (
                 <div
                   key={row}
-                  className="text-[10px] text-mid-gray leading-none flex items-center"
+                  className="text-[10px] text-ink-3 leading-none flex items-center"
                   style={{
                     height: CELL_SIZE,
                     marginBottom: CELL_GAP,
@@ -167,7 +167,7 @@ export const ActivityHeatmap: React.FC<ActivityHeatmapProps> = ({ daily }) => {
           </div>
         </div>
       </div>
-      <div className="flex items-center gap-1 text-[10px] text-mid-gray">
+      <div className="flex items-center gap-1 text-[10px] text-ink-3">
         <span>{t("settings.stats.heatmap.less")}</span>
         {LEVEL_OPACITY.map((opacity, level) => (
           <span
