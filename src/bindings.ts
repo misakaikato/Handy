@@ -1537,6 +1537,7 @@ export type DailyStat = {
  * Local date, `YYYY-MM-DD`.
  */
 date: string; dictations: number; characters: number; avg_total_ms: number }
+export type FillerCount = { word: string; count: number }
 export type GpuDeviceOption = { id: string; name: string; total_vram_mb: number }
 export type HistoryEntry = { id: number; file_name: string; timestamp: number; saved: boolean; title: string; transcription_text: string; post_processed_text: string | null; post_process_prompt: string | null; post_process_requested: boolean; 
 /**
@@ -1833,6 +1834,35 @@ export type ShortcutActivation =
 export type ShortcutBinding = { id: string; name: string; description: string; default_binding: string; current_binding: string }
 export type SoundTheme = "marimba" | "pop" | "custom"
 /**
+ * Speech habits over one range.
+ */
+export type SpeechHabits = { 
+/**
+ * Filler words removed across the compared dictations.
+ */
+fillers_removed: number; 
+/**
+ * The most frequent, most frequent first.
+ */
+top_fillers: FillerCount[]; 
+/**
+ * Plain dictations with a cleanup to compare against.
+ */
+compared: number; 
+/**
+ * Plain dictations without one: no post-processing, a rewrite beyond
+ * comparison, or recorded before filler words were counted.
+ */
+not_compared: number; 
+/**
+ * Local hour (0-23) with the most filler words; `None` without any.
+ */
+peak_hour: number | null; 
+/**
+ * Characters per minute of recording, fastest dictation of the range.
+ */
+fastest_chars_per_minute: number | null }
+/**
  * Average and percentile latencies of one pipeline stage.
  */
 export type StageStats = { 
@@ -1855,7 +1885,7 @@ voice_edits: number;
 /**
  * Runs that were interpreted as (and possibly executed as) a command.
  */
-voice_commands: number; transcribe: StageStats; post_process: StageStats; first_token: StageStats; output: StageStats; total: StageStats; time_saved: TimeSavedStats; 
+voice_commands: number; transcribe: StageStats; post_process: StageStats; first_token: StageStats; output: StageStats; total: StageStats; time_saved: TimeSavedStats; habits: SpeechHabits; 
 /**
  * One bucket per day of the range, oldest first (empty days included).
  */

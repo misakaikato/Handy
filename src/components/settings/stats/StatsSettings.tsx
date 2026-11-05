@@ -13,6 +13,8 @@ import { Button } from "../../ui/Button";
 import { SettingsGroup } from "../../ui/SettingsGroup";
 import { DailyChart } from "./DailyChart";
 import { ActivityHeatmap } from "./ActivityHeatmap";
+import { SpeechHabits } from "./SpeechHabits";
+import { StatCard } from "./StatCard";
 
 const RANGES = [1, 7, 30] as const;
 type RangeDays = (typeof RANGES)[number];
@@ -32,16 +34,6 @@ const numberFormatter = (locale: string) =>
 
 const ms = (value: number, locale: string) =>
   `${numberFormatter(locale).format(Math.round(value))}ms`;
-
-const StatCard: React.FC<{
-  label: string;
-  value: string;
-}> = ({ label, value }) => (
-  <div className="flex-1 min-w-28 px-4 py-3 flex flex-col gap-1">
-    <p className="text-xs text-ink-3">{label}</p>
-    <p className="text-xl font-medium tabular-nums">{value}</p>
-  </div>
-);
 
 /** Rounds down, so an estimate never claims time it can't account for. */
 const duration = (milliseconds: number, locale: string) => {
@@ -246,6 +238,8 @@ export const StatsSettings: React.FC = () => {
               </p>
             )}
           </div>
+
+          <SpeechHabits habits={summary.habits} />
 
           <SettingsGroup title={t("settings.stats.stageTimings.title")}>
             <div className="px-4 py-3">

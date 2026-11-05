@@ -218,6 +218,7 @@ struct PipelineTimings {
     streamed: bool,
     /// Plain dictations only; see `DictationMetric`.
     typing_basis: Option<crate::stats::TypingBasis>,
+    filler_removals: Option<crate::stats::FillerCounts>,
 }
 
 impl PipelineTimings {
@@ -270,6 +271,7 @@ impl PipelineTimings {
             streamed: self.streamed,
             post_processed,
             typing_basis: self.typing_basis,
+            filler_removals: self.filler_removals.clone(),
         };
         let app = app.clone();
         std::thread::spawn(move || {
@@ -1905,6 +1907,11 @@ fn stop_and_process_transcription(app: &AppHandle, binding_id: &str, post_proces
                                     crate::stats::TypedChars::count(&processed.final_text),
                                 ),
                             }),
+                            filler_removals: processed.post_processed_text.as_deref().and_then(
+                                |cleaned| {
+                                    crate::stats::habits::removed_fillers(&transcription, cleaned)
+                                },
+                            ),
                         };
 
                         if rm.was_cancelled_since(cancel_generation) {
@@ -2230,6 +2237,7 @@ impl ShortcutAction for VoiceEditAction {
                         first_token: None,
                         streamed: false,
                         typing_basis: None,
+                        filler_removals: None,
                     };
                     let finish = OutputFinish {
                         session,
@@ -2389,6 +2397,7 @@ fn stop_and_process_voice_command(app: &AppHandle, binding_id: &str) {
                     first_token: None,
                     streamed: false,
                     typing_basis: None,
+                    filler_removals: None,
                 }
                 .record(
                     &ah,

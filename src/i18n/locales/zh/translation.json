@@ -1089,6 +1089,17 @@
         "basis": "按每分钟打 {{cjk}} 个中日韩文字或 {{other}} 个其他字符估算，只统计普通听写。",
         "uncounted": "未计入的早期听写（当时没有记录录音时长）：{{count}} 次"
       },
+      "habits": {
+        "title": "说话习惯",
+        "description": "根据后处理从转录里删掉的内容估算，只在本机计算，只保留次数，不保存文字。",
+        "fillers": "口头禅",
+        "peakHour": "口头禅最多的时段",
+        "fastest": "最快的一次听写",
+        "charsPerMinute": "{{count}} 字/分钟",
+        "compared": "对比了 {{count}} 次整理过的听写。",
+        "notCompared": "未计入（没开后处理、改写幅度太大或是早期记录）：{{count}} 次",
+        "nothingToCompare": "这段时间还没有可对比的听写。只有后处理整理过的听写才能统计口头禅。"
+      },
       "heatmap": {
         "title": "过去一年",
         "empty": "过去一年还没有听写记录。",

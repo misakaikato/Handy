@@ -1090,6 +1090,17 @@
         "basis": "Estimated against typing {{cjk}} Chinese, Japanese or Korean characters or {{other}} other characters per minute. Counts plain dictations only.",
         "uncounted": "Older dictations not counted, because their recording length wasn't tracked: {{count}}"
       },
+      "habits": {
+        "title": "Speech habits",
+        "description": "Estimated from what post-processing removed from your transcripts. Worked out on this device, and only the counts are kept.",
+        "fillers": "Filler words",
+        "peakHour": "Most fillers at",
+        "fastest": "Fastest dictation",
+        "charsPerMinute": "{{count}} chars/min",
+        "compared": "Compared {{count}} cleaned-up dictations.",
+        "notCompared": "Not counted, because they had no post-processing, were rewritten too heavily to compare, or are older: {{count}}",
+        "nothingToCompare": "Nothing to compare in this period yet. Filler words are only counted when post-processing cleans up a dictation."
+      },
       "heatmap": {
         "title": "Past year",
         "empty": "No dictations in the past year.",

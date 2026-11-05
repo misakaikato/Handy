@@ -78,6 +78,9 @@ static MIGRATIONS: &[M] = &[
     M::up("ALTER TABLE dictation_metrics ADD COLUMN recording_ms INTEGER;"),
     M::up("ALTER TABLE dictation_metrics ADD COLUMN typed_cjk_chars INTEGER;"),
     M::up("ALTER TABLE dictation_metrics ADD COLUMN typed_other_chars INTEGER;"),
+    // JSON object of filler word to how many times post-processing removed it.
+    // Counts only, never the text. NULL when there was no cleanup to compare.
+    M::up("ALTER TABLE dictation_metrics ADD COLUMN filler_removals TEXT;"),
 ];
 
 /// Nullable columns added outside [`MIGRATIONS`]; see
@@ -92,7 +95,7 @@ const ENTRY_COLUMNS: &str = "id, file_name, timestamp, saved, title, transcripti
 /// Every column a [`DictationMetric`] is read from.
 const METRIC_COLUMNS: &str = "timestamp, app_name, kind, char_count, transcribe_ms, \
     post_process_ms, first_token_ms, output_ms, total_ms, streamed, post_processed, \
-    recording_ms, typed_cjk_chars, typed_other_chars";
+    recording_ms, typed_cjk_chars, typed_other_chars, filler_removals";
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct PaginatedHistory {
@@ -381,6 +384,9 @@ impl HistoryManager {
             streamed: row.get("streamed")?,
             post_processed: row.get("post_processed")?,
             typing_basis,
+            filler_removals: row
+                .get::<_, Option<String>>("filler_removals")?
+                .and_then(|json| serde_json::from_str(&json).ok()),
         })
     }
 
@@ -791,8 +797,8 @@ impl HistoryManager {
             "INSERT INTO dictation_metrics (
                 timestamp, app_name, kind, char_count, transcribe_ms, post_process_ms,
                 first_token_ms, output_ms, total_ms, streamed, post_processed,
-                recording_ms, typed_cjk_chars, typed_other_chars
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                recording_ms, typed_cjk_chars, typed_other_chars, filler_removals
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 metric.timestamp,
                 metric.app_name,
@@ -808,6 +814,11 @@ impl HistoryManager {
                 metric.typing_basis.map(|basis| basis.recording_ms),
                 metric.typing_basis.map(|basis| basis.typed.cjk),
                 metric.typing_basis.map(|basis| basis.typed.other),
+                metric
+                    .filler_removals
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?,
             ],
         )?;
         Ok(())
@@ -1180,6 +1191,37 @@ mod tests {
     }
 
     #[test]
+    fn filler_removals_keep_empty_apart_from_not_compared() {
+        use rusqlite_migration::Migrations;
+
+        let mut conn = Connection::open_in_memory().expect("open in-memory db");
+        Migrations::new(MIGRATIONS.to_vec())
+            .to_latest(&mut conn)
+            .expect("run migrations");
+        let insert = |timestamp: i64, removals: Option<&str>| {
+            conn.execute(
+                "INSERT INTO dictation_metrics (
+                    timestamp, char_count, transcribe_ms, post_process_ms, output_ms, total_ms,
+                    filler_removals
+                ) VALUES (?1, 8, 1, 1, 1, 3, ?2)",
+                params![timestamp, removals],
+            )
+            .expect("insert metric");
+        };
+        insert(1, Some(r#"{"那个":2}"#));
+        insert(2, Some("{}"));
+        insert(3, None);
+
+        let removals = read_metric(&conn, 1).filler_removals.expect("compared");
+        assert_eq!(removals.get("那个"), Some(&2));
+        assert_eq!(
+            read_metric(&conn, 2).filler_removals,
+            Some(Default::default())
+        );
+        assert_eq!(read_metric(&conn, 3).filler_removals, None);
+    }
+
+    #[test]
     fn migrations_create_stats_tables_and_metric_rows_roundtrip() {
         use rusqlite_migration::Migrations;
 
@@ -1239,6 +1281,7 @@ mod tests {
         assert_eq!(metrics[2].kind, crate::stats::DictationKind::VoiceCommand);
         // Rows written before these columns existed have no estimate to give.
         assert!(metrics.iter().all(|m| m.typing_basis.is_none()));
+        assert!(metrics.iter().all(|m| m.filler_removals.is_none()));
 
         // Voice-command history: rows persist newest-first and clear.
         conn.execute(

@@ -11,6 +11,9 @@
 use chrono::{DateTime, Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::collections::BTreeMap;
+
+pub mod habits;
 
 /// Assumed typing speed for Chinese, Japanese and Korean text. Together with
 /// [`TYPING_OTHER_CHARS_PER_MINUTE`] it sits at the quick end of ordinary typing,
@@ -18,6 +21,9 @@ use specta::Type;
 pub const TYPING_CJK_CHARS_PER_MINUTE: u32 = 80;
 /// Assumed typing speed for everything else: about 50 words per minute.
 pub const TYPING_OTHER_CHARS_PER_MINUTE: u32 = 250;
+
+/// Filler words post-processing removed from one dictation, by word.
+pub type FillerCounts = BTreeMap<String, u64>;
 
 /// What the user invoked with this recording. Plain dictations, voice
 /// edits (rewrite the selected text per a spoken instruction) and voice
@@ -138,6 +144,9 @@ pub struct DictationMetric {
     pub post_processed: bool,
     /// Only plain dictations have one, and not those recorded before it existed.
     pub typing_basis: Option<TypingBasis>,
+    /// Filler words its cleanup removed; empty when there were none. `None` when
+    /// there's no cleanup to compare against, see [`habits::removed_fillers`].
+    pub filler_removals: Option<FillerCounts>,
 }
 
 /// Average and percentile latencies of one pipeline stage.
@@ -196,6 +205,7 @@ pub struct StatsSummary {
     pub output: StageStats,
     pub total: StageStats,
     pub time_saved: TimeSavedStats,
+    pub habits: habits::SpeechHabits,
     /// One bucket per day of the range, oldest first (empty days included).
     pub daily: Vec<DailyStat>,
 }
@@ -364,6 +374,7 @@ pub fn summarize(metrics: &[DictationMetric], range_days: u32, today: NaiveDate)
         output: stage_stats(pick_values(&in_range, |m| m.output_ms)),
         total: stage_stats(pick_values(&in_range, |m| m.total_ms)),
         time_saved: time_saved(in_range.iter().copied()),
+        habits: habits::speech_habits(&in_range),
         daily,
     }
 }
@@ -426,6 +437,7 @@ mod tests {
             streamed: false,
             post_processed: false,
             typing_basis: None,
+            filler_removals: None,
         }
     }
 
