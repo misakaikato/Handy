@@ -1066,6 +1066,7 @@
     "pasteFailed": "Không thể dán văn bản vào ứng dụng đang hoạt động.",
     "postProcessFailedTitle": "Đã dán không qua xử lý sau",
     "postProcessFailed": "Xử lý sau chưa hoàn tất nên bản chép lời được dán nguyên trạng.",
+    "outputWindowLostTitle": "Đã sao chép văn bản vào bộ nhớ tạm",
     "voiceEditFailedTitle": "Chỉnh sửa bằng giọng nói thất bại",
     "voiceEditFailed": "Văn bản đã chọn không thay đổi. Hãy kiểm tra cài đặt nhà cung cấp hậu xử lý và handy.log để biết lý do.",
     "voiceNoteFailedTitle": "Ghi chú giọng nói thất bại",

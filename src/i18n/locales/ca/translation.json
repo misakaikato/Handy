@@ -1066,6 +1066,7 @@
     "pasteFailed": "No s'ha pogut enganxar el text a l'aplicació activa.",
     "postProcessFailedTitle": "Enganxat sense postprocessament",
     "postProcessFailed": "El postprocessament no ha acabat, així que la transcripció s'ha enganxat tal qual.",
+    "outputWindowLostTitle": "Text copiat al porta-retalls",
     "voiceEditFailedTitle": "Ha fallat l'edició per veu",
     "voiceEditFailed": "El text seleccionat no s'ha modificat. Consulta la configuració del proveïdor de postprocessament i handy.log per veure'n el motiu.",
     "voiceNoteFailedTitle": "Ha fallat la nota de veu",

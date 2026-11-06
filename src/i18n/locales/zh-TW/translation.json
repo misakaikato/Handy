@@ -1066,6 +1066,7 @@
     "pasteFailed": "無法將文字貼上至目前作用中的應用程式。",
     "postProcessFailedTitle": "已貼上，未經後處理",
     "postProcessFailed": "後處理未完成，因此按原樣貼上轉錄內容。",
+    "outputWindowLostTitle": "文字已複製到剪貼簿",
     "voiceEditFailedTitle": "語音編輯失敗",
     "voiceEditFailed": "已保留原本選取的內容不變。請檢查後處理提供者設定，原因見 handy.log。",
     "voiceNoteFailedTitle": "隨手記失敗",

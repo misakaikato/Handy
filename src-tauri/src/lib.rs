@@ -22,6 +22,7 @@ mod managers;
 mod memory;
 mod notices;
 mod output_order;
+mod output_target;
 mod overlay;
 mod paste_tx;
 mod pipeline_ui;

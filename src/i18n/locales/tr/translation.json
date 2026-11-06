@@ -1066,6 +1066,7 @@
     "pasteFailed": "Metin etkin uygulamaya yapıştırılamadı.",
     "postProcessFailedTitle": "Son işlem olmadan yapıştırıldı",
     "postProcessFailed": "Son işlem tamamlanmadı, bu yüzden metin olduğu gibi yapıştırıldı.",
+    "outputWindowLostTitle": "Metin panoya kopyalandı",
     "voiceEditFailedTitle": "Sesli düzenleme başarısız",
     "voiceEditFailed": "Seçili metin değiştirilmedi. Nedeni için son işleme sağlayıcısı ayarlarına ve handy.log dosyasına bakın.",
     "voiceNoteFailedTitle": "Sesli not başarısız",

@@ -1066,6 +1066,7 @@
     "pasteFailed": "Teks tidak dapat ditempelkan ke aplikasi aktif.",
     "postProcessFailedTitle": "Ditempel Tanpa Pascaproses",
     "postProcessFailed": "Pascaproses tidak selesai, jadi transkrip ditempelkan apa adanya.",
+    "outputWindowLostTitle": "Teks disalin ke papan klip",
     "voiceEditFailedTitle": "Pengeditan suara gagal",
     "voiceEditFailed": "Teks yang dipilih tidak berubah. Periksa pengaturan penyedia pascapemrosesan dan handy.log untuk mengetahui penyebabnya.",
     "voiceNoteFailedTitle": "Catatan suara gagal",

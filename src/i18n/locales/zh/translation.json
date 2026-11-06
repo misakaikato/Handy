@@ -1211,6 +1211,8 @@
     "pasteFailed": "无法将文本粘贴到当前活动的应用程序中。",
     "postProcessFailedTitle": "已粘贴，未经后处理",
     "postProcessFailed": "后处理未完成，因此按原样粘贴转录内容。",
+    "outputWindowLostTitle": "文字已复制到剪贴板",
+    "outputWindowLost": "说话时的窗口已经关闭或无法切回，所以文字没有打进去。",
     "voiceEditFailedTitle": "语音编辑失败",
     "voiceEditFailed": "已保留原文选中内容不变。请检查后处理提供商设置，原因见 handy.log。",
     "voiceNoteFailedTitle": "随手记失败",

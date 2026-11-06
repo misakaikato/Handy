@@ -1066,6 +1066,7 @@
     "pasteFailed": "アクティブなアプリにテキストを貼り付けられませんでした。",
     "postProcessFailedTitle": "後処理なしで貼り付けました",
     "postProcessFailed": "後処理が完了しなかったため、文字起こしをそのまま貼り付けました。",
+    "outputWindowLostTitle": "テキストをクリップボードにコピーしました",
     "voiceEditFailedTitle": "音声編集に失敗しました",
     "voiceEditFailed": "選択したテキストは変更されていません。原因は後処理プロバイダーの設定と handy.log を確認してください。",
     "voiceNoteFailedTitle": "ボイスメモに失敗しました",

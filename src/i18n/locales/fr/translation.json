@@ -1066,6 +1066,7 @@
     "pasteFailed": "Le texte n'a pas pu être collé dans l'application active.",
     "postProcessFailedTitle": "Collé sans post-traitement",
     "postProcessFailed": "Le post-traitement n'a pas abouti, la transcription a donc été collée telle quelle.",
+    "outputWindowLostTitle": "Texte copié dans le presse-papiers",
     "voiceEditFailedTitle": "Échec de la modification vocale",
     "voiceEditFailed": "Le texte sélectionné n'a pas été modifié. Consultez les réglages du fournisseur de post-traitement et handy.log pour connaître la raison.",
     "voiceNoteFailedTitle": "Échec de la note vocale",

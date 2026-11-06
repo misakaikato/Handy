@@ -3,9 +3,10 @@
 //! Several features inspect the focused UI element of the frontmost app:
 //! auto-learning of custom words reads the focused field's value, cursor
 //! context for post-processing needs the selection range alongside it, and
-//! voice editing needs the selected text. They all go through this one
-//! minimal ApplicationServices + CoreFoundation FFI — a handful of attribute
-//! reads is not worth a new dependency.
+//! voice editing needs the selected text. Sending text back to the window it
+//! was spoken in holds on to the focused window and can raise it again. They all
+//! go through this one minimal ApplicationServices + CoreFoundation FFI — a
+//! handful of attribute calls is not worth a new dependency.
 //!
 //! Every failure path (missing accessibility permission, element without the
 //! attribute, non-string value, messaging timeout) maps to `None`, which
@@ -64,10 +65,22 @@ mod ffi {
             the_type: i32,
             value_ptr: *mut c_void,
         ) -> Boolean;
+        pub(super) fn AXUIElementGetPid(element: AXUIElementRef, pid: *mut i32) -> AXError;
+        pub(super) fn AXUIElementPerformAction(
+            element: AXUIElementRef,
+            action: CFStringRef,
+        ) -> AXError;
+        pub(super) fn AXUIElementSetAttributeValue(
+            element: AXUIElementRef,
+            attribute: CFStringRef,
+            value: CFTypeRef,
+        ) -> AXError;
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
     extern "C" {
+        pub(super) static kCFBooleanTrue: CFTypeRef;
+        pub(super) fn CFEqual(a: CFTypeRef, b: CFTypeRef) -> Boolean;
         pub(super) fn CFRetain(cf: CFTypeRef);
         pub(super) fn CFRelease(cf: CFTypeRef);
         pub(super) fn CFGetTypeID(cf: CFTypeRef) -> usize;
@@ -172,7 +185,136 @@ pub(crate) fn focused_application_title() -> Option<String> {
     None
 }
 
+/// An AX element kept beyond the call that read it.
+#[cfg(target_os = "macos")]
+struct AxElement(ffi::AXUIElementRef);
+
+// SAFETY: AX elements are immutable CF references, and CF reference counting
+// and AX messaging may be used from any thread.
+#[cfg(target_os = "macos")]
+unsafe impl Send for AxElement {}
+#[cfg(target_os = "macos")]
+unsafe impl Sync for AxElement {}
+
+#[cfg(target_os = "macos")]
+impl Drop for AxElement {
+    fn drop(&mut self) {
+        // SAFETY: the element owns the +1 reference it was built from.
+        unsafe { ffi::CFRelease(self.0) };
+    }
+}
+
+/// The app and window holding keyboard focus at the moment it was read.
+#[cfg(target_os = "macos")]
+pub(crate) struct FocusedWindow {
+    pid: i32,
+    app: AxElement,
+    /// `None` when the app has no window or doesn't expose it.
+    window: Option<AxElement>,
+}
+
+#[cfg(target_os = "macos")]
+impl FocusedWindow {
+    /// The window focused right now. `None` when it can't be read.
+    pub(crate) fn current() -> Option<Self> {
+        // SAFETY: each copied reference moves into an `AxElement`, which
+        // releases it; pointers are only passed to CF/AX calls.
+        unsafe {
+            let system_wide = ffi::AXUIElementCreateSystemWide();
+            if system_wide.is_null() {
+                return None;
+            }
+            let system_wide = AxElement(system_wide);
+            let _ = ffi::AXUIElementSetMessagingTimeout(system_wide.0, 1.0);
+
+            let app = AxElement(copy_attribute(system_wide.0, "AXFocusedApplication")?);
+            let _ = ffi::AXUIElementSetMessagingTimeout(app.0, 1.0);
+            let mut pid = 0;
+            if ffi::AXUIElementGetPid(app.0, &mut pid) != ffi::K_AX_ERROR_SUCCESS {
+                return None;
+            }
+            let window = copy_attribute(app.0, "AXFocusedWindow").map(|window| {
+                let window = AxElement(window);
+                let _ = ffi::AXUIElementSetMessagingTimeout(window.0, 1.0);
+                window
+            });
+            Some(Self { pid, app, window })
+        }
+    }
+
+    pub(crate) fn pid(&self) -> i32 {
+        self.pid
+    }
+
+    /// Whether both are the same window. An app that exposes no window at
+    /// either moment can only be compared as an app.
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
+        self.pid == other.pid
+            && match (&self.window, &other.window) {
+                // SAFETY: both elements are alive and retained.
+                (Some(a), Some(b)) => unsafe { ffi::CFEqual(a.0, b.0) != 0 },
+                _ => true,
+            }
+    }
+
+    /// Asks for this window to take focus. False when the window or app is gone
+    /// or refused; focus may still take a moment to arrive after true.
+    pub(crate) fn raise(&self) -> bool {
+        // SAFETY: elements are alive and attribute names are released here;
+        // kCFBooleanTrue is an immortal CF constant.
+        unsafe {
+            if let Some(window) = &self.window {
+                let Some(action) = attr_string("AXRaise") else {
+                    return false;
+                };
+                let raised = ffi::AXUIElementPerformAction(window.0, action);
+                ffi::CFRelease(action);
+                // Fails on a closed window, so the app isn't brought up for nothing.
+                if raised != ffi::K_AX_ERROR_SUCCESS {
+                    return false;
+                }
+                let _ = set_true(window.0, "AXMain");
+            }
+            set_true(self.app.0, "AXFrontmost")
+        }
+    }
+}
+
+/// Without the AX reader there's never a focused window to hold on to.
+#[cfg(not(target_os = "macos"))]
+pub(crate) struct FocusedWindow;
+
+#[cfg(not(target_os = "macos"))]
+impl FocusedWindow {
+    pub(crate) fn current() -> Option<Self> {
+        None
+    }
+
+    pub(crate) fn pid(&self) -> i32 {
+        0
+    }
+
+    pub(crate) fn same_as(&self, _other: &Self) -> bool {
+        true
+    }
+
+    pub(crate) fn raise(&self) -> bool {
+        false
+    }
+}
+
 // ------------------------------------------------------------- macOS glue
+
+/// Sets a boolean attribute to true.
+#[cfg(target_os = "macos")]
+unsafe fn set_true(element: ffi::AXUIElementRef, name: &str) -> bool {
+    let Some(attr) = attr_string(name) else {
+        return false;
+    };
+    let err = ffi::AXUIElementSetAttributeValue(element, attr, ffi::kCFBooleanTrue);
+    ffi::CFRelease(attr);
+    err == ffi::K_AX_ERROR_SUCCESS
+}
 
 /// Reads every attribute the snapshot describes from one focused element.
 #[cfg(target_os = "macos")]

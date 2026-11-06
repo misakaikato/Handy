@@ -1066,6 +1066,7 @@
     "pasteFailed": "Nie można było wkleić tekstu do aktywnej aplikacji.",
     "postProcessFailedTitle": "Wklejono bez postprocesu",
     "postProcessFailed": "Postproces nie został ukończony, więc transkrypcja została wklejona bez zmian.",
+    "outputWindowLostTitle": "Tekst skopiowany do schowka",
     "voiceEditFailedTitle": "Edycja głosowa nie powiodła się",
     "voiceEditFailed": "Zaznaczony tekst pozostał bez zmian. Przyczynę znajdziesz w ustawieniach dostawcy przetwarzania końcowego i w pliku handy.log.",
     "voiceNoteFailedTitle": "Notatka głosowa nie powiodła się",

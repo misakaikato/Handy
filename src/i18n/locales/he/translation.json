@@ -1066,6 +1066,7 @@
     "pasteFailed": "לא ניתן היה להדביק את הטקסט ביישום הפעיל.",
     "postProcessFailedTitle": "הודבק ללא עיבוד משלים",
     "postProcessFailed": "העיבוד המשלים לא הסתיים, ולכן התמלול הודבק כפי שהוא.",
+    "outputWindowLostTitle": "הטקסט הועתק ללוח",
     "voiceEditFailedTitle": "העריכה הקולית נכשלה",
     "voiceEditFailed": "הטקסט שנבחר לא השתנה. בדקו את הגדרות ספק העיבוד הנוסף ואת handy.log כדי לברר את הסיבה.",
     "voiceNoteFailedTitle": "ההערה הקולית נכשלה",

@@ -1066,6 +1066,7 @@
     "pasteFailed": "Texten kunde inte klistras in i det aktiva programmet.",
     "postProcessFailedTitle": "Inklistrat utan efterbearbetning",
     "postProcessFailed": "Efterbearbetningen slutfördes inte, så transkriptionen klistrades in som den är.",
+    "outputWindowLostTitle": "Texten kopierades till urklipp",
     "voiceEditFailedTitle": "Röstredigeringen misslyckades",
     "voiceEditFailed": "Den markerade texten ändrades inte. Se inställningarna för efterbehandlingsleverantören och handy.log för orsaken.",
     "voiceNoteFailedTitle": "Röstanteckningen misslyckades",

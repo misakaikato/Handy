@@ -1066,6 +1066,7 @@
     "pasteFailed": "Text nebylo možné vložit do aktivní aplikace.",
     "postProcessFailedTitle": "Vloženo bez následného zpracování",
     "postProcessFailed": "Následné zpracování se nedokončilo, takže byl přepis vložen beze změn.",
+    "outputWindowLostTitle": "Text zkopírován do schránky",
     "voiceEditFailedTitle": "Hlasová úprava selhala",
     "voiceEditFailed": "Vybraný text zůstal beze změny. Důvod najdete v nastavení poskytovatele následného zpracování a v souboru handy.log.",
     "voiceNoteFailedTitle": "Hlasová poznámka selhala",

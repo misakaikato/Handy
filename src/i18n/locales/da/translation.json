@@ -1066,6 +1066,7 @@
     "pasteFailed": "Teksten kunne ikke indsættes i det aktive program.",
     "postProcessFailedTitle": "Indsat uden efterbehandling",
     "postProcessFailed": "Efterbehandlingen blev ikke færdig, så transskriptionen blev indsat, som den er.",
+    "outputWindowLostTitle": "Tekst kopieret til udklipsholder",
     "voiceEditFailedTitle": "Stemmeredigering mislykkedes",
     "voiceEditFailed": "Den markerede tekst blev ikke ændret. Se indstillingerne for efterbehandlingsudbyderen og handy.log for årsagen.",
     "voiceNoteFailedTitle": "Stemmenote mislykkedes",

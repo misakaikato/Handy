@@ -1066,6 +1066,7 @@
     "pasteFailed": "Tekst kon niet worden geplakt in de actieve applicatie.",
     "postProcessFailedTitle": "Geplakt zonder naverwerking",
     "postProcessFailed": "De naverwerking is niet voltooid, dus de transcriptie is ongewijzigd geplakt.",
+    "outputWindowLostTitle": "Tekst naar klembord gekopieerd",
     "voiceEditFailedTitle": "Spraakbewerking mislukt",
     "voiceEditFailed": "De geselecteerde tekst is niet gewijzigd. Bekijk de instellingen van de naverwerkingsprovider en handy.log voor de reden.",
     "voiceNoteFailedTitle": "Spraaknotitie mislukt",

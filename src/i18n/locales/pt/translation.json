@@ -1066,6 +1066,7 @@
     "pasteFailed": "Não foi possível colar o texto no aplicativo ativo.",
     "postProcessFailedTitle": "Colado sem pós-processamento",
     "postProcessFailed": "O pós-processamento não terminou, então a transcrição foi colada como está.",
+    "outputWindowLostTitle": "Texto copiado para a área de transferência",
     "voiceEditFailedTitle": "Falha na edição por voz",
     "voiceEditFailed": "O texto selecionado não foi alterado. Verifique as configurações do provedor de pós-processamento e o handy.log para saber o motivo.",
     "voiceNoteFailedTitle": "Falha na nota de voz",

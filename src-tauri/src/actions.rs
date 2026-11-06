@@ -10,6 +10,7 @@ use crate::managers::transcription::StreamWorkKind;
 use crate::managers::transcription::{LiveDecodeHandle, Transcription, TranscriptionManager};
 use crate::notices::{self, Notice, NoticeCode, NoticeSource};
 use crate::output_order::{self, OutputTicket};
+use crate::output_target::{self, Delivery, OutputTarget};
 use crate::pipeline_ui::{self, owns_ui};
 use crate::settings::{
     get_settings, AppSettings, ClipboardHandling, OverlayStyle, PasteMethod, PostProcessApiFormat,
@@ -180,6 +181,28 @@ async fn stop_capture(
         recording_length,
         live,
     }
+}
+
+/// Starts reading the focused window now, without holding up the coordinator:
+/// the read can block on an unresponsive app.
+fn capture_output_target() -> impl std::future::Future<Output = Option<OutputTarget>> {
+    let capturing = tauri::async_runtime::spawn_blocking(OutputTarget::capture);
+    async move {
+        capturing.await.unwrap_or_else(|e| {
+            debug!("Reading the focused window failed: {e}");
+            None
+        })
+    }
+}
+
+/// Settings for a dictation's rewrite. Text around the cursor in some other
+/// window says nothing about what was dictated, so it's left out once focus moves.
+fn settings_for_target(app: &AppHandle, target: Option<&OutputTarget>) -> AppSettings {
+    let mut settings = get_settings(app);
+    if settings.use_cursor_context && target.is_some_and(|target| !target.has_focus()) {
+        settings.use_cursor_context = false;
+    }
+    settings
 }
 
 /// Transcribes off the async workers: overlapping pipelines wait here on the
@@ -434,7 +457,8 @@ fn paste_and_finish(
     cancel_generation: u64,
     text: String,
     prior_output: Duration,
-    finish: OutputFinish,
+    target: Option<OutputTarget>,
+    mut finish: OutputFinish,
 ) {
     let completion = finish.completion;
     let ah = app.clone();
@@ -448,10 +472,29 @@ fn paste_and_finish(
             }
 
             let paste_started = Instant::now();
-            let result = utils::paste(text, ah.clone());
+            // With output turned off there's nothing to visit a window for.
+            let target = target.filter(|_| get_settings(&ah).paste_method != PasteMethod::None);
+            let delivery =
+                output_target::deliver(target.as_ref(), || utils::paste(text.clone(), ah.clone()));
             let elapsed = paste_started.elapsed();
+            let result = match delivery {
+                Delivery::InPlace(result) => result,
+                Delivery::Visited(result) => {
+                    // Focus is back in another window, whose field says nothing
+                    // about corrections to this text.
+                    finish.learn = None;
+                    result
+                }
+                Delivery::Unreachable => {
+                    warn!("The window this text belongs in is gone; copying it instead");
+                    finish.learn = None;
+                    finish.copy_after = None;
+                    finish.warning = Some(NoticeCode::OutputWindowLost);
+                    crate::clipboard::write_text_to_clipboard(&ah, &text)
+                }
+            };
             if result.is_ok() {
-                debug!("Text pasted successfully in {elapsed:?}");
+                debug!("Text delivered in {elapsed:?}");
             }
             finish.complete(&ah, result, prior_output + elapsed);
         });
@@ -1226,11 +1269,13 @@ fn should_flush_stream_buffer(pending: &str) -> bool {
 /// Dispatches go through `run_on_main_thread` rather than waiting on each chunk
 /// from here: its queue preserves order without holding up the stream, so typed
 /// output always matches `received` up to `typed_chars`. Text waits in `pending`
-/// while earlier dictations haven't finished or a trigger key is down, and for
-/// good from the first line break or tab, which only a paste can insert safely.
+/// while earlier dictations haven't finished, a trigger key is down or focus has
+/// left the dictation's window, and for good from the first line break or tab,
+/// which only a paste can insert safely.
 struct StreamTyper<'a> {
     app: AppHandle,
     ticket: &'a OutputTicket,
+    target: Option<&'a OutputTarget>,
     /// All visible text received so far (invisible chars and Markdown
     /// emphasis markers already stripped).
     received: String,
@@ -1245,10 +1290,11 @@ struct StreamTyper<'a> {
 }
 
 impl<'a> StreamTyper<'a> {
-    fn new(app: AppHandle, ticket: &'a OutputTicket) -> Self {
+    fn new(app: AppHandle, ticket: &'a OutputTicket, target: Option<&'a OutputTarget>) -> Self {
         Self {
             app,
             ticket,
+            target,
             received: String::new(),
             typed_chars: 0,
             pending: String::new(),
@@ -1292,12 +1338,17 @@ impl<'a> StreamTyper<'a> {
         }
     }
 
+    fn at_target(&self) -> bool {
+        self.target.is_none_or(OutputTarget::has_focus)
+    }
+
     /// Dispatches buffered text, up to any line break or tab, to the main thread
-    /// for typing. A failed dispatch keeps the chunk buffered so a later fallback
-    /// paste still includes it.
+    /// for typing, while focus is in the dictation's window. Otherwise it stays
+    /// buffered for the caller to paste. A failed dispatch keeps the chunk buffered
+    /// so a later fallback paste still includes it.
     fn dispatch_pending(&mut self) {
         let (typeable, _) = split_typeable(&self.pending);
-        if typeable.is_empty() {
+        if typeable.is_empty() || !self.at_target() {
             return;
         }
         let chunk = typeable.to_string();
@@ -1414,9 +1465,10 @@ async fn stream_post_process_and_type(
     transcription: &str,
     post_process: bool,
     ticket: &OutputTicket,
+    target: Option<&OutputTarget>,
     is_cancelled: impl Fn() -> bool,
 ) -> StreamedPipeline {
-    let settings = get_settings(app);
+    let settings = settings_for_target(app, target);
     if !post_process || !settings.stream_post_process {
         return StreamedPipeline::Unavailable;
     }
@@ -1465,7 +1517,7 @@ async fn stream_post_process_and_type(
         }
     }
 
-    let mut typer = StreamTyper::new(app.clone(), ticket);
+    let mut typer = StreamTyper::new(app.clone(), ticket, target);
     let result = crate::llm_client::send_chat_completion_streaming(
         &request.provider,
         request.api_key,
@@ -1508,8 +1560,10 @@ async fn stream_post_process_and_type(
             let typing = typer.typing_duration();
             let untyped = typer.untyped_text();
             let untyped = paste_tail(&untyped).map(str::to_string);
-            // A paste of the tail applies the same output settings itself.
-            if untyped.is_none() {
+            // A paste of the tail applies the same output settings itself. If
+            // focus left just after the last chunk, a trailing space or submit key
+            // would land in the wrong window, so those are dropped.
+            if untyped.is_none() && typer.at_target() {
                 typer.finalize(&settings);
             }
             StreamedPipeline::Done {
@@ -1789,6 +1843,7 @@ fn stop_and_process_transcription(app: &AppHandle, binding_id: &str, post_proces
     let session = guard.session;
     let capture = CaptureRelease(app.clone());
     let ticket = output_order::global().issue();
+    let target = capture_output_target();
 
     tauri::async_runtime::spawn(async move {
         let pipeline_started = Instant::now();
@@ -1797,6 +1852,7 @@ fn stop_and_process_transcription(app: &AppHandle, binding_id: &str, post_proces
             binding_id
         );
 
+        let target = target.await;
         let stop_recording_time = Instant::now();
         let StoppedCapture {
             samples,
@@ -1872,6 +1928,7 @@ fn stop_and_process_transcription(app: &AppHandle, binding_id: &str, post_proces
                             &transcription,
                             post_process,
                             &ticket,
+                            target.as_ref(),
                             || rm.was_cancelled_since(cancel_generation),
                         )
                         .await;
@@ -1911,7 +1968,11 @@ fn stop_and_process_transcription(app: &AppHandle, binding_id: &str, post_proces
                             },
                             StreamedPipeline::Unavailable => {
                                 let Some(processed) = complete_unless_cancelled(
-                                    process_transcription_output(&ah, &transcription, post_process),
+                                    process_transcription_with(
+                                        &settings_for_target(&ah, target.as_ref()),
+                                        &transcription,
+                                        post_process,
+                                    ),
                                     || rm.was_cancelled_since(cancel_generation),
                                 )
                                 .await
@@ -2054,6 +2115,7 @@ fn stop_and_process_transcription(app: &AppHandle, binding_id: &str, post_proces
                                     cancel_generation,
                                     untyped,
                                     typing,
+                                    target,
                                     finish,
                                 ),
                                 None => paste_and_finish(
@@ -2062,6 +2124,7 @@ fn stop_and_process_transcription(app: &AppHandle, binding_id: &str, post_proces
                                     cancel_generation,
                                     final_text,
                                     Duration::ZERO,
+                                    target,
                                     finish,
                                 ),
                             }
@@ -2169,11 +2232,13 @@ impl ShortcutAction for VoiceEditAction {
         let guard = FinishGuard::new(app, &tm);
         let session = guard.session;
         let capture = CaptureRelease(app.clone());
+        let target = capture_output_target();
 
         tauri::async_runtime::spawn(async move {
             let pipeline_started = Instant::now();
             debug!("Starting async voice-edit task for binding: {}", binding_id);
 
+            let target = target.await;
             let StoppedCapture { samples, live, .. } =
                 stop_capture(&rm, &tm, &binding_id, cancel_generation, capture).await;
             let Some(samples) = samples else {
@@ -2286,7 +2351,15 @@ impl ShortcutAction for VoiceEditAction {
                         _ticket: None,
                         _guard: guard,
                     };
-                    paste_and_finish(&ah, &rm, cancel_generation, edited, Duration::ZERO, finish);
+                    paste_and_finish(
+                        &ah,
+                        &rm,
+                        cancel_generation,
+                        edited,
+                        Duration::ZERO,
+                        target,
+                        finish,
+                    );
                 }
                 Err(err) => {
                     if rm.was_cancelled_since(cancel_generation) {
