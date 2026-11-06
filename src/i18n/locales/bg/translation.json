@@ -1069,6 +1069,7 @@
     "voiceEditFailedTitle": "Гласовата редакция е неуспешна",
     "voiceEditFailed": "Избраният текст остана непроменен. Проверете настройките на доставчика за последваща обработка и handy.log за причината.",
     "voiceNoteFailedTitle": "Гласовата бележка е неуспешна",
+    "voiceNotePostProcessFailedTitle": "Добавено без постобработка",
     "filePostProcessFailedTitle": "Транскрибирано без постобработка",
     "filePostProcessFailed": "Постобработката не завърши, затова транскрипцията беше запазена без промени.",
     "fileTranscriptionFailedTitle": "Неуспешна транскрипция на файла",

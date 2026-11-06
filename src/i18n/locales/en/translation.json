@@ -1216,6 +1216,8 @@
     "voiceEditFailed": "The selected text was left unchanged. Check the post-processing provider settings and handy.log for the reason.",
     "voiceNoteFailedTitle": "Voice Note Failed",
     "voiceNoteFailed": "Nothing was added to your daily note. Anything transcribed is still in History.",
+    "voiceNotePostProcessFailedTitle": "Added Without Post-Processing",
+    "voiceNotePostProcessFailed": "Post Process didn't finish, so the transcript was added to your daily note as is.",
     "filePostProcessFailedTitle": "Transcribed Without Post-Processing",
     "filePostProcessFailed": "Post Process didn't finish, so the transcript was saved as is.",
     "fileTranscriptionFailedTitle": "File Transcription Failed",

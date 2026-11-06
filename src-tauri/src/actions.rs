@@ -2703,7 +2703,10 @@ fn stop_and_process_voice_note(app: &AppHandle, binding_id: &str) {
                 if processed.post_process_failed {
                     notices::raise_without_overlay(
                         &ah,
-                        Notice::new(NoticeCode::PostProcessFailed, NoticeSource::Dictation),
+                        Notice::new(
+                            NoticeCode::VoiceNotePostProcessFailed,
+                            NoticeSource::Dictation,
+                        ),
                     );
                 }
             }

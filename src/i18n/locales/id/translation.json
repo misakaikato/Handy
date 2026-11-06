@@ -1069,6 +1069,7 @@
     "voiceEditFailedTitle": "Pengeditan suara gagal",
     "voiceEditFailed": "Teks yang dipilih tidak berubah. Periksa pengaturan penyedia pascapemrosesan dan handy.log untuk mengetahui penyebabnya.",
     "voiceNoteFailedTitle": "Catatan suara gagal",
+    "voiceNotePostProcessFailedTitle": "Ditambahkan tanpa pascaproses",
     "filePostProcessFailedTitle": "Ditranskripsi Tanpa Pascaproses",
     "filePostProcessFailed": "Pascaproses tidak selesai, jadi transkrip disimpan apa adanya.",
     "fileTranscriptionFailedTitle": "Transkripsi File Gagal",

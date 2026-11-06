@@ -1069,6 +1069,7 @@
     "voiceEditFailedTitle": "העריכה הקולית נכשלה",
     "voiceEditFailed": "הטקסט שנבחר לא השתנה. בדקו את הגדרות ספק העיבוד הנוסף ואת handy.log כדי לברר את הסיבה.",
     "voiceNoteFailedTitle": "ההערה הקולית נכשלה",
+    "voiceNotePostProcessFailedTitle": "נוסף ללא עיבוד משלים",
     "filePostProcessFailedTitle": "תומלל ללא עיבוד משלים",
     "filePostProcessFailed": "העיבוד המשלים לא הסתיים, ולכן התמלול נשמר כפי שהוא.",
     "fileTranscriptionFailedTitle": "תמלול הקובץ נכשל",

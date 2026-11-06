@@ -1069,6 +1069,7 @@
     "voiceEditFailedTitle": "Сбой голосового редактирования",
     "voiceEditFailed": "Выделенный текст не изменён. Причину можно найти в настройках поставщика постобработки и в handy.log.",
     "voiceNoteFailedTitle": "Сбой голосовой заметки",
+    "voiceNotePostProcessFailedTitle": "Добавлено без постобработки",
     "filePostProcessFailedTitle": "Расшифровано без постобработки",
     "filePostProcessFailed": "Постобработка не завершилась, поэтому расшифровка сохранена как есть.",
     "fileTranscriptionFailedTitle": "Ошибка транскрипции файла",

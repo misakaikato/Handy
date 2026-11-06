@@ -1069,6 +1069,7 @@
     "voiceEditFailedTitle": "音声編集に失敗しました",
     "voiceEditFailed": "選択したテキストは変更されていません。原因は後処理プロバイダーの設定と handy.log を確認してください。",
     "voiceNoteFailedTitle": "ボイスメモに失敗しました",
+    "voiceNotePostProcessFailedTitle": "後処理なしで追加しました",
     "filePostProcessFailedTitle": "後処理なしで文字起こししました",
     "filePostProcessFailed": "後処理が完了しなかったため、文字起こしをそのまま保存しました。",
     "fileTranscriptionFailedTitle": "ファイルの文字起こしに失敗しました",

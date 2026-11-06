@@ -1069,6 +1069,7 @@
     "voiceEditFailedTitle": "Sprachbearbeitung fehlgeschlagen",
     "voiceEditFailed": "Der ausgewählte Text wurde nicht geändert. Den Grund findest du in den Einstellungen des Nachbearbeitungsanbieters und in handy.log.",
     "voiceNoteFailedTitle": "Sprachnotiz fehlgeschlagen",
+    "voiceNotePostProcessFailedTitle": "Ohne Nachbearbeitung hinzugefügt",
     "filePostProcessFailedTitle": "Ohne Nachbearbeitung transkribiert",
     "filePostProcessFailed": "Die Nachbearbeitung wurde nicht abgeschlossen, daher wurde das Transkript unverändert gespeichert.",
     "fileTranscriptionFailedTitle": "Dateitranskription fehlgeschlagen",

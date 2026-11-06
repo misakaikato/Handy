@@ -1069,6 +1069,7 @@
     "voiceEditFailedTitle": "Ha fallat l'edició per veu",
     "voiceEditFailed": "El text seleccionat no s'ha modificat. Consulta la configuració del proveïdor de postprocessament i handy.log per veure'n el motiu.",
     "voiceNoteFailedTitle": "Ha fallat la nota de veu",
+    "voiceNotePostProcessFailedTitle": "Afegit sense postprocessament",
     "filePostProcessFailedTitle": "Transcrit sense postprocessament",
     "filePostProcessFailed": "El postprocessament no ha acabat, així que la transcripció s'ha desat tal qual.",
     "fileTranscriptionFailedTitle": "La transcripció del fitxer ha fallat",

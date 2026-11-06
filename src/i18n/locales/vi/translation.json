@@ -1069,6 +1069,7 @@
     "voiceEditFailedTitle": "Chỉnh sửa bằng giọng nói thất bại",
     "voiceEditFailed": "Văn bản đã chọn không thay đổi. Hãy kiểm tra cài đặt nhà cung cấp hậu xử lý và handy.log để biết lý do.",
     "voiceNoteFailedTitle": "Ghi chú giọng nói thất bại",
+    "voiceNotePostProcessFailedTitle": "Đã thêm mà không xử lý sau",
     "filePostProcessFailedTitle": "Đã chép lời không qua xử lý sau",
     "filePostProcessFailed": "Xử lý sau chưa hoàn tất nên bản chép lời được lưu nguyên trạng.",
     "fileTranscriptionFailedTitle": "Phiên âm tệp thất bại",

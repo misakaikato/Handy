@@ -1069,6 +1069,7 @@
     "voiceEditFailedTitle": "Spraakbewerking mislukt",
     "voiceEditFailed": "De geselecteerde tekst is niet gewijzigd. Bekijk de instellingen van de naverwerkingsprovider en handy.log voor de reden.",
     "voiceNoteFailedTitle": "Spraaknotitie mislukt",
+    "voiceNotePostProcessFailedTitle": "Toegevoegd zonder naverwerking",
     "filePostProcessFailedTitle": "Getranscribeerd zonder naverwerking",
     "filePostProcessFailed": "De naverwerking is niet voltooid, dus de transcriptie is ongewijzigd opgeslagen.",
     "fileTranscriptionFailedTitle": "Transcriptie van bestand mislukt",

@@ -1069,6 +1069,7 @@
     "voiceEditFailedTitle": "Modifica vocale non riuscita",
     "voiceEditFailed": "Il testo selezionato non è stato modificato. Controlla le impostazioni del provider di post-elaborazione e handy.log per conoscere il motivo.",
     "voiceNoteFailedTitle": "Nota vocale non riuscita",
+    "voiceNotePostProcessFailedTitle": "Aggiunta senza post-elaborazione",
     "filePostProcessFailedTitle": "Trascritto senza post-elaborazione",
     "filePostProcessFailed": "La post-elaborazione non è terminata, quindi la trascrizione è stata salvata così com'è.",
     "fileTranscriptionFailedTitle": "Trascrizione del file non riuscita",

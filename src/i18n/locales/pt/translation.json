@@ -1069,6 +1069,7 @@
     "voiceEditFailedTitle": "Falha na edição por voz",
     "voiceEditFailed": "O texto selecionado não foi alterado. Verifique as configurações do provedor de pós-processamento e o handy.log para saber o motivo.",
     "voiceNoteFailedTitle": "Falha na nota de voz",
+    "voiceNotePostProcessFailedTitle": "Adicionado sem pós-processamento",
     "filePostProcessFailedTitle": "Transcrito sem pós-processamento",
     "filePostProcessFailed": "O pós-processamento não terminou, então a transcrição foi salva como está.",
     "fileTranscriptionFailedTitle": "Falha na transcrição do arquivo",

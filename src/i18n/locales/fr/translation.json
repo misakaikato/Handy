@@ -1069,6 +1069,7 @@
     "voiceEditFailedTitle": "Échec de la modification vocale",
     "voiceEditFailed": "Le texte sélectionné n'a pas été modifié. Consultez les réglages du fournisseur de post-traitement et handy.log pour connaître la raison.",
     "voiceNoteFailedTitle": "Échec de la note vocale",
+    "voiceNotePostProcessFailedTitle": "Ajouté sans post-traitement",
     "filePostProcessFailedTitle": "Transcrit sans post-traitement",
     "filePostProcessFailed": "Le post-traitement n'a pas abouti, la transcription a donc été enregistrée telle quelle.",
     "fileTranscriptionFailedTitle": "Échec de la transcription du fichier",

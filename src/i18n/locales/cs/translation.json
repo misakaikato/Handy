@@ -1069,6 +1069,7 @@
     "voiceEditFailedTitle": "Hlasová úprava selhala",
     "voiceEditFailed": "Vybraný text zůstal beze změny. Důvod najdete v nastavení poskytovatele následného zpracování a v souboru handy.log.",
     "voiceNoteFailedTitle": "Hlasová poznámka selhala",
+    "voiceNotePostProcessFailedTitle": "Přidáno bez následného zpracování",
     "filePostProcessFailedTitle": "Přepsáno bez následného zpracování",
     "filePostProcessFailed": "Následné zpracování se nedokončilo, takže byl přepis uložen beze změn.",
     "fileTranscriptionFailedTitle": "Přepis souboru selhal",

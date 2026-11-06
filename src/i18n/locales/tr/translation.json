@@ -1069,6 +1069,7 @@
     "voiceEditFailedTitle": "Sesli düzenleme başarısız",
     "voiceEditFailed": "Seçili metin değiştirilmedi. Nedeni için son işleme sağlayıcısı ayarlarına ve handy.log dosyasına bakın.",
     "voiceNoteFailedTitle": "Sesli not başarısız",
+    "voiceNotePostProcessFailedTitle": "Son işlem olmadan eklendi",
     "filePostProcessFailedTitle": "Son işlem olmadan yazıya döküldü",
     "filePostProcessFailed": "Son işlem tamamlanmadı, bu yüzden metin olduğu gibi kaydedildi.",
     "fileTranscriptionFailedTitle": "Dosya transkripsiyonu başarısız oldu",

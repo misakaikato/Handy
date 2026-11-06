@@ -1215,6 +1215,8 @@
     "voiceEditFailed": "已保留原文选中内容不变。请检查后处理提供商设置，原因见 handy.log。",
     "voiceNoteFailedTitle": "随手记失败",
     "voiceNoteFailed": "这条没有写入日记。已转录的内容保留在历史记录里。",
+    "voiceNotePostProcessFailedTitle": "已记入，未经后处理",
+    "voiceNotePostProcessFailed": "后处理未完成，因此按原样把转录内容写入了日记。",
     "filePostProcessFailedTitle": "已转录，未经后处理",
     "filePostProcessFailed": "后处理未完成，因此按原样保存转录内容。",
     "fileTranscriptionFailedTitle": "文件转录失败",

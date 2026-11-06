@@ -1069,6 +1069,7 @@
     "voiceEditFailedTitle": "فشل التعديل الصوتي",
     "voiceEditFailed": "لم يتغير النص المحدد. راجع إعدادات مزوّد المعالجة اللاحقة وملف handy.log لمعرفة السبب.",
     "voiceNoteFailedTitle": "فشلت الملاحظة الصوتية",
+    "voiceNotePostProcessFailedTitle": "أُضيفت بدون معالجة لاحقة",
     "filePostProcessFailedTitle": "نُسخ بدون معالجة لاحقة",
     "filePostProcessFailed": "لم تكتمل المعالجة اللاحقة، لذا حُفظ النص المنسوخ كما هو.",
     "fileTranscriptionFailedTitle": "فشل التفريغ النصي للملف",

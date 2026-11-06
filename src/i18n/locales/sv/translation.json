@@ -1069,6 +1069,7 @@
     "voiceEditFailedTitle": "Röstredigeringen misslyckades",
     "voiceEditFailed": "Den markerade texten ändrades inte. Se inställningarna för efterbehandlingsleverantören och handy.log för orsaken.",
     "voiceNoteFailedTitle": "Röstanteckningen misslyckades",
+    "voiceNotePostProcessFailedTitle": "Tillagd utan efterbearbetning",
     "filePostProcessFailedTitle": "Transkriberat utan efterbearbetning",
     "filePostProcessFailed": "Efterbearbetningen slutfördes inte, så transkriptionen sparades som den är.",
     "fileTranscriptionFailedTitle": "Transkriptionen av filen misslyckades",

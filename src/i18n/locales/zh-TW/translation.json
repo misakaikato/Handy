@@ -1069,6 +1069,7 @@
     "voiceEditFailedTitle": "語音編輯失敗",
     "voiceEditFailed": "已保留原本選取的內容不變。請檢查後處理提供者設定，原因見 handy.log。",
     "voiceNoteFailedTitle": "隨手記失敗",
+    "voiceNotePostProcessFailedTitle": "已記入，未經後處理",
     "filePostProcessFailedTitle": "已轉錄，未經後處理",
     "filePostProcessFailed": "後處理未完成，因此按原樣儲存轉錄內容。",
     "fileTranscriptionFailedTitle": "檔案轉錄失敗",
