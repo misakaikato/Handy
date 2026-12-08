@@ -41,10 +41,13 @@ pub enum NoticeSource {
 pub enum NoticeCode {
     TranscriptionFailed,
     PasteFailed,
+    PasteBlockedElevated,
     NoMicrophone,
+    MicrophoneSilent,
     MicPermissionDenied,
     RecordingFailed,
     ModelLoadFailed,
+    NoModelSelected,
     PostProcessFailed,
     OutputWindowLost,
     VoiceEditFailed,
@@ -59,10 +62,13 @@ impl NoticeCode {
         match self {
             Self::TranscriptionFailed
             | Self::PasteFailed
+            | Self::PasteBlockedElevated
             | Self::NoMicrophone
+            | Self::MicrophoneSilent
             | Self::MicPermissionDenied
             | Self::RecordingFailed
             | Self::ModelLoadFailed
+            | Self::NoModelSelected
             | Self::VoiceEditFailed
             | Self::VoiceNoteFailed
             | Self::FileTranscriptionFailed => NoticeLevel::Error,
@@ -78,10 +84,13 @@ impl NoticeCode {
         match self {
             Self::TranscriptionFailed => &strings.transcription_failed_title,
             Self::PasteFailed => &strings.paste_failed_title,
+            Self::PasteBlockedElevated => &strings.paste_blocked_elevated_title,
             Self::NoMicrophone => &strings.no_input_device_title,
+            Self::MicrophoneSilent => &strings.microphone_silent_title,
             Self::MicPermissionDenied => &strings.mic_permission_denied_title,
             Self::RecordingFailed => &strings.recording_failed_title,
             Self::ModelLoadFailed => &strings.model_load_failed_title,
+            Self::NoModelSelected => &strings.no_model_selected_title,
             Self::PostProcessFailed => &strings.post_process_failed_title,
             Self::OutputWindowLost => &strings.output_window_lost_title,
             Self::VoiceEditFailed => &strings.voice_edit_failed_title,
@@ -263,6 +272,11 @@ mod tests {
                 file(NoticeCode::FileTranscriptionFailed),
             ]
         );
+    }
+
+    #[test]
+    fn no_model_selected_is_an_error() {
+        assert_eq!(NoticeCode::NoModelSelected.level(), NoticeLevel::Error);
     }
 
     #[test]

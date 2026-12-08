@@ -19,7 +19,7 @@ use crate::settings::{
 use crate::shortcut;
 use crate::tray::{set_tray_state, TrayIconState};
 use crate::utils::{
-    self, show_processing_overlay, show_recording_overlay, show_transcribing_overlay,
+    self, show_processing_overlay, show_recording_overlay, show_transcribing_overlay, PasteOutcome,
 };
 use crate::voice_note;
 use crate::TranscriptionCoordinator;
@@ -81,6 +81,28 @@ fn empty_outcome(input_silent: bool) -> TranscriptionOutcome {
     } else {
         TranscriptionOutcome::Empty
     }
+}
+
+/// Ends a dictation that has nothing to type; its `FinishGuard` settles the
+/// tray and overlay. A microphone that sent only digital silence (muted, or the
+/// wrong default device) gets a notice, so it doesn't look like the model
+/// missed the speech (#1899).
+fn finish_without_text(
+    app: &AppHandle,
+    session: u64,
+    input_silent: bool,
+    sample_count: usize,
+    stop_time: Instant,
+) {
+    if input_silent {
+        warn!("The microphone sent only digital silence; nothing was transcribed");
+        raise_for_session(
+            app,
+            session,
+            Notice::new(NoticeCode::MicrophoneSilent, NoticeSource::Dictation),
+        );
+    }
+    emit_transcription_complete(app, empty_outcome(input_silent), sample_count, stop_time);
 }
 
 const CANCELLATION_POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -396,9 +418,9 @@ struct OutputFinish {
 }
 
 impl OutputFinish {
-    fn complete(self, app: &AppHandle, result: Result<(), String>, output: Duration) {
+    fn complete(self, app: &AppHandle, result: Result<PasteOutcome, String>, output: Duration) {
         let (outcome, notice) = match result {
-            Ok(()) => {
+            Ok(PasteOutcome::Pasted) => {
                 // Leave a newer session's notice alone.
                 if owns_ui(self.session) {
                     notices::clear(app, NoticeSource::Dictation);
@@ -419,6 +441,13 @@ impl OutputFinish {
                         .map(|code| Notice::new(code, NoticeSource::Dictation)),
                 )
             }
+            Ok(PasteOutcome::Blocked) => (
+                TranscriptionOutcome::Failed,
+                Some(Notice::new(
+                    NoticeCode::PasteBlockedElevated,
+                    NoticeSource::Dictation,
+                )),
+            ),
             Err(e) => {
                 error!("Failed to paste the output: {e}");
                 (
@@ -474,8 +503,10 @@ fn paste_and_finish(
             let paste_started = Instant::now();
             // With output turned off there's nothing to visit a window for.
             let target = target.filter(|_| get_settings(&ah).paste_method != PasteMethod::None);
-            let delivery =
-                output_target::deliver(target.as_ref(), || utils::paste(text.clone(), ah.clone()));
+            let mut pasted = PasteOutcome::Pasted;
+            let delivery = output_target::deliver(target.as_ref(), || {
+                utils::paste(text.clone(), ah.clone()).map(|outcome| pasted = outcome)
+            });
             let elapsed = paste_started.elapsed();
             let result = match delivery {
                 Delivery::InPlace(result) => result,
@@ -496,7 +527,7 @@ fn paste_and_finish(
             if result.is_ok() {
                 debug!("Text delivered in {elapsed:?}");
             }
-            finish.complete(&ah, result, prior_output + elapsed);
+            finish.complete(&ah, result.map(|()| pasted), prior_output + elapsed);
         });
     if let Err(e) = spawned {
         error!("Failed to start the paste thread: {e:?}");
@@ -1630,7 +1661,9 @@ fn start_recording_session(app: &AppHandle, binding_id: &str) {
 
         // Load ASR model and VAD model in parallel
         let kickoff_started = Instant::now();
-        let load_started = tm.initiate_model_load(true);
+        // An empty selection has nothing to load; the check below says so.
+        let selected_model = get_settings(app).selected_model;
+        let load_started = !selected_model.is_empty() && tm.initiate_model_load(true);
         let rm_clone = Arc::clone(&rm);
         std::thread::spawn(move || {
             if let Err(e) = rm_clone.preload_vad() {
@@ -1642,7 +1675,11 @@ fn start_recording_session(app: &AppHandle, binding_id: &str) {
         // Don't open the mic if nothing can transcribe the recording. A load
         // started above reports its own failure; one already running doesn't.
         if !tm.is_model_loaded() {
-            let selected_model = get_settings(app).selected_model;
+            if selected_model.is_empty() {
+                warn!("Not starting recording: no model is selected");
+                tm.raise_no_model_selected();
+                return;
+            }
             if let Err(e) = app
                 .state::<Arc<ModelManager>>()
                 .get_model_path(&selected_model)
@@ -1875,7 +1912,7 @@ fn stop_and_process_transcription(app: &AppHandle, binding_id: &str, post_proces
             if samples.is_empty() {
                 debug!("Recording produced no audio samples; skipping persistence");
                 drop(live);
-                emit_transcription_complete(&ah, empty_outcome(input_silent), 0, stop_time);
+                finish_without_text(&ah, session, input_silent, 0, stop_time);
             } else {
                 // Save WAV concurrently with transcription
                 let sample_count = samples.len();
@@ -2060,9 +2097,10 @@ fn stop_and_process_transcription(app: &AppHandle, binding_id: &str, post_proces
                         }
 
                         if final_text.is_empty() {
-                            emit_transcription_complete(
+                            finish_without_text(
                                 &ah,
-                                empty_outcome(input_silent),
+                                session,
+                                input_silent,
                                 sample_count,
                                 stop_time,
                             );
@@ -2104,7 +2142,7 @@ fn stop_and_process_transcription(app: &AppHandle, binding_id: &str, post_proces
                                     typing,
                                     untyped: None,
                                     ..
-                                }) => finish.complete(&ah, Ok(()), typing),
+                                }) => finish.complete(&ah, Ok(PasteOutcome::Pasted), typing),
                                 Some(StreamedOutput {
                                     typing,
                                     untyped: Some(untyped),
